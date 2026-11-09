@@ -604,10 +604,10 @@ export function App() {
           <AgentsView
             dossier={dossier}
             modelNote={status}
-            onInvestigate={(subjectId) => {
-              setStatus("Burrow is running. Tool calls are written as they happen.");
+            onInvestigate={(subjectId, objective) => {
+              setStatus(objective ? `Burrow forked: ${clip(objective, 80)}` : "Burrow is running. Tool calls are written as they happen.");
               api
-                .burrow(dossier.investigation.id, subjectId)
+                .burrow(dossier.investigation.id, subjectId, objective)
                 .then((result) => {
                   setDossier(result.dossier);
                   setStatus(burrowSummary(result));
@@ -1495,11 +1495,21 @@ function edgePath(
 }
 
 function burrowSummary(result: BurrowResult): string {
-  const roles = result.traces.map((trace) => `${trace.role}:${trace.status}`).join(", ");
+  const branches = result.branches.map((branch) => `${branch.role}:${branch.status}${branch.criterion === "unknown" ? "" : `/${branch.criterion}`}`).join(", ");
   const converged = result.convergences.length
     ? ` Branches converged on ${result.convergences.map((item) => `"${item.label}"`).join(", ")}.`
     : "";
-  return `${result.terminated ? "Burrow terminated." : "Burrow finished."} ${roles}.${converged}`;
+  const o = result.outcome;
+  const delta = [
+    o.hypotheses ? `${o.hypotheses} hypotheses` : "",
+    o.artifacts ? `${o.artifacts} artifacts` : "",
+    o.claims ? `${o.claims} claims` : "",
+    o.openQuestions ? `${o.openQuestions} open questions` : "",
+    o.contradictions ? `${o.contradictions} contradictions` : "",
+  ].filter(Boolean);
+  const measured = delta.length ? ` Ledger: +${delta.join(", +")}.` : " Ledger unchanged.";
+  const triggered = result.triggered.length ? ` ${result.triggered.length} follow-up${result.triggered.length === 1 ? "" : "s"} proposed.` : "";
+  return `${result.terminated ? "Burrow terminated." : "Burrow finished."} ${branches || "no branches"}.${converged}${measured}${triggered}`;
 }
 
 function toLocalInput(iso: string): string {
@@ -1994,7 +2004,7 @@ function AgentsView({
 }: {
   dossier: Dossier;
   modelNote: string;
-  onInvestigate: (subjectId: string) => void;
+  onInvestigate: (subjectId: string, objective?: string) => void;
   onTribunal: (claimId: string) => void;
   onFrontier: () => void;
   onScheduleSaved: (dossier: Dossier) => void;
@@ -2248,7 +2258,68 @@ function AgentsView({
           {dossier.agentCampaigns.map((campaign) => (
             <li key={campaign.id}>
               <strong>{campaign.kind}</strong>
-              <span>{campaign.recordedAt.slice(0, 19).replace("T", " ")} · subject {campaign.subjectId.slice(0, 8)}</span>
+              <span>
+                {campaign.recordedAt.slice(0, 19).replace("T", " ")} · subject {campaign.subjectId.slice(0, 8)}
+                {campaign.objective ? ` · fork: ${clip(campaign.objective, 70)}` : ""}
+              </span>
+              {campaign.outcome && (
+                <span className="muted">
+                  {" "}
+                  · ledger +{campaign.outcome.hypotheses} hyp, +{campaign.outcome.artifacts} art, +{campaign.outcome.claims} claims, +{campaign.outcome.openQuestions} questions
+                </span>
+              )}
+              {campaign.branches.length > 0 && (
+                <table className="branch-ledger">
+                  <thead>
+                    <tr>
+                      <th>Branch purpose</th>
+                      <th>Status</th>
+                      <th>Trail</th>
+                      <th>Evidence</th>
+                      <th>Criterion</th>
+                      <th>Next</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {campaign.branches.map((branch, index) => (
+                      <tr key={`${campaign.id}-${index}`}>
+                        <td>
+                          <span className="kind">{branch.role}</span> {clip(branch.objective, 90)}
+                        </td>
+                        <td>
+                          <em>{branch.status}</em>
+                        </td>
+                        <td className="muted">
+                          {branch.depth} step{branch.depth === 1 ? "" : "s"} · {branch.turns} turns · {branch.toolCalls} tools
+                        </td>
+                        <td>
+                          {branch.retrieved} grounded · {branch.inferred} inferred{branch.unverified ? ` · ${branch.unverified} unverified` : ""}
+                        </td>
+                        <td>
+                          {branch.done ? (
+                            <span className={`badge ${branch.criterion === "met" ? "independently_corroborated" : "hypothetical"}`} title={branch.done}>
+                              {branch.criterion}
+                            </span>
+                          ) : (
+                            <span className="muted">none stated</span>
+                          )}
+                        </td>
+                        <td>
+                          {branch.nextActions.length === 0 ? (
+                            <span className="muted">—</span>
+                          ) : (
+                            branch.nextActions.slice(0, 2).map((action) => (
+                              <button key={action} type="button" className="link" title={action} onClick={() => onInvestigate(campaign.subjectId, action)}>
+                                {branch.status === "completed" ? "fork" : "resume"}: {clip(action, 60)}
+                              </button>
+                            ))
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
               <ol className="campaign-traces">
                 {campaign.traces.map((trace, index) => (
                   <li key={trace.taskId} className={index === 0 ? "branch-root" : "branch-child"}>

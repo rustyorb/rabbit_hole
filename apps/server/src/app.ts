@@ -218,6 +218,8 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
     if (!model) return c.json({ error: "model_unavailable", message: modelHelp() }, 503);
     const body = await readJson(c.req.raw);
     const subjectId = typeof body["subjectId"] === "string" ? body["subjectId"] : "";
+    // A fork or resume: the same subject, but a branch's follow-up as the objective.
+    const objective = typeof body["objective"] === "string" && body["objective"].trim() ? body["objective"].trim() : null;
     const campaign = startCampaign(c.req.param("id"), "burrow", subjectId);
     try {
       const result = await investigate({
@@ -225,6 +227,7 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
         model,
         investigationId: c.req.param("id"),
         subjectId,
+        objective: objective ?? undefined,
         depth: numberBody(body, "depth") ?? 2,
         maxTurns: numberBody(body, "maxTurns") ?? 10,
         maxToolCalls: numberBody(body, "maxToolCalls") ?? 8,
@@ -235,13 +238,19 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
         investigationId: c.req.param("id"),
         kind: "burrow",
         subjectId,
+        objective,
         traces: result.traces as unknown as Record<string, unknown>[],
+        branches: result.branches as unknown as Record<string, unknown>[],
+        outcome: result.outcome,
       });
       return c.json({
         campaignId: campaign.id,
         terminated: campaign.controller.signal.aborted,
         traces: result.traces,
         convergences: result.convergences,
+        branches: result.branches,
+        outcome: result.outcome,
+        triggered: result.triggered,
         dossier: store.readInvestigation(c.req.param("id")),
       });
     } catch (error) {

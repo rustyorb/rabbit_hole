@@ -166,6 +166,10 @@ button { cursor: pointer; }
 .timeline button:hover { text-decoration: underline; }
 .timeline button:disabled { cursor: default; opacity: 0.7; text-decoration: none; }
 
+.branch-ledger { width: 100%; border-collapse: collapse; margin: 8px 0 4px; font-size: 12.5px; }
+.branch-ledger th, .branch-ledger td { text-align: left; vertical-align: top; padding: 5px 8px; border-bottom: 1px solid var(--line); }
+.branch-ledger th { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.branch-ledger button.link { display: block; background: none; border: none; color: var(--amber); cursor: pointer; padding: 0; text-align: left; font: inherit; }
 .campaign-traces { list-style: none; margin: 8px 0 0; padding: 0; }
 .campaign-traces .branch-root { border-left: 3px solid var(--amber); padding-left: 10px; }
 .campaign-traces .branch-child { margin-left: 18px; border-left: 2px solid var(--line); padding-left: 10px; }

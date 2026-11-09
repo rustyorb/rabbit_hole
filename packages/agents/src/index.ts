@@ -1,7 +1,7 @@
 export { modelConfigHelp, modelFromEnv, modelFromEnvAsync, scriptedModel } from "./model.js";
 export type { LanguageModel } from "./model.js";
-export { investigate, detectConvergence } from "./burrow.js";
-export type { BurrowResult, Convergence } from "./burrow.js";
+export { investigate, detectConvergence, branchOutcome } from "./burrow.js";
+export type { BurrowResult, Convergence, BranchOutcome } from "./burrow.js";
 export { conveneTribunal } from "./tribunal.js";
 export { revisitOpenQuestions } from "./frontier.js";
 export type { FrontierRun } from "./frontier.js";
@@ -9,5 +9,5 @@ export type { TribunalResult } from "./tribunal.js";
 export { preserveUrl } from "./tools.js";
 export { runAgent } from "./run.js";
 export type { AgentTrace } from "./run.js";
-export type { AgentRole, Finding } from "./contract.js";
+export type { AgentRole, Finding, PlannedTask } from "./contract.js";
 export type { ToolOptions } from "./tools.js";

@@ -717,13 +717,16 @@ export class EvidenceStore {
     kind: "burrow" | "tribunal" | "frontier";
     subjectId: string;
     traces: Record<string, unknown>[];
+    objective?: string | null | undefined;
+    branches?: Record<string, unknown>[] | undefined;
+    outcome?: Record<string, number> | null | undefined;
   }): { campaignId: string } {
     this.requireInvestigation(input.investigationId);
     this.assertBudget(input.investigationId);
     const campaignId = this.id();
     const operationId = this.id();
     const recordedAt = this.now();
-    const summary = `${input.kind} on ${input.subjectId.slice(0, 8)} · ${input.traces.length} tasks`;
+    const summary = `${input.kind} on ${input.subjectId.slice(0, 8)} · ${input.traces.length} tasks${input.branches?.length ? ` · ${input.branches.length} branches` : ""}`;
     this.tx(() => {
       this.appendOperation(operationId, input.investigationId, `agent.${input.kind}`, "completed", summary, null, recordedAt);
       this.append({
@@ -735,6 +738,9 @@ export class EvidenceStore {
           kind: input.kind,
           subjectId: input.subjectId,
           traces: input.traces,
+          ...(input.objective ? { objective: input.objective } : {}),
+          ...(input.branches ? { branches: input.branches } : {}),
+          ...(input.outcome ? { outcome: input.outcome } : {}),
         },
         validFrom: null,
         validTo: null,

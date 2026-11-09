@@ -684,12 +684,26 @@ function apply(fold: Fold, event: StoredEvent): void {
     }
     case "agent.campaign.recorded": {
       const traces = Array.isArray(payload["traces"]) ? payload["traces"] : [];
+      const branches = Array.isArray(payload["branches"]) ? payload["branches"] : [];
+      const outcome = payload["outcome"];
       fold.campaigns.push({
         id: event.streamId,
         investigationId: stringField(payload, "investigationId"),
         kind: payload["kind"] === "tribunal" || payload["kind"] === "frontier" ? payload["kind"] : "burrow",
         subjectId: stringField(payload, "subjectId"),
+        objective: stringField(payload, "objective") || null,
         traces: traces.filter((item): item is AgentCampaign["traces"][number] => traceShape(item)),
+        branches: branches.filter((item): item is AgentCampaign["branches"][number] => branchShape(item)),
+        outcome:
+          outcome && typeof outcome === "object"
+            ? {
+                claims: numberField(outcome as Record<string, unknown>, "claims"),
+                hypotheses: numberField(outcome as Record<string, unknown>, "hypotheses"),
+                artifacts: numberField(outcome as Record<string, unknown>, "artifacts"),
+                openQuestions: numberField(outcome as Record<string, unknown>, "openQuestions"),
+                contradictions: numberField(outcome as Record<string, unknown>, "contradictions"),
+              }
+            : null,
         recordedAt: event.recordedAt,
       });
       return;
@@ -904,6 +918,12 @@ export function searchAllFold(
     }
   }
   return hits.sort((a, b) => b.score - a.score).slice(0, 80);
+}
+
+function branchShape(value: unknown): value is AgentCampaign["branches"][number] {
+  if (!value || typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  return typeof record["objective"] === "string" && typeof record["status"] === "string" && typeof record["criterion"] === "string";
 }
 
 function traceShape(value: unknown): value is AgentCampaign["traces"][number] {

@@ -1,4 +1,4 @@
-import type { AsOf, Dossier, GraphDiff, IntakeReport, Investigation, SearchHit } from "./types";
+import type { AsOf, CampaignBranch, Dossier, GraphDiff, IntakeReport, Investigation, OpenQuestion, SearchHit } from "./types";
 
 export type AgentTrace = {
   taskId: string;
@@ -30,6 +30,9 @@ export type BurrowResult = {
   terminated: boolean;
   traces: AgentTrace[];
   convergences: Convergence[];
+  branches: CampaignBranch[];
+  outcome: { claims: number; hypotheses: number; artifacts: number; openQuestions: number; contradictions: number };
+  triggered: OpenQuestion[];
   dossier: Dossier;
 };
 
@@ -250,11 +253,11 @@ export const api = {
     return response.json() as Promise<{ ok: boolean; model: string | null; reachable: boolean; detail: string }>;
   },
 
-  async burrow(id: string, subjectId: string): Promise<BurrowResult> {
+  async burrow(id: string, subjectId: string, objective?: string): Promise<BurrowResult> {
     const response = await fetch(`/api/investigations/${id}/burrow`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ subjectId, depth: 2, maxTurns: 10, maxToolCalls: 8 }),
+      body: JSON.stringify({ subjectId, depth: 2, maxTurns: 10, maxToolCalls: 8, ...(objective ? { objective } : {}) }),
     });
     if (!response.ok) return fail(response);
     return response.json() as Promise<BurrowResult>;

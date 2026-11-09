@@ -144,12 +144,34 @@ export type AgentTraceRecord = {
   error: string | null;
 };
 
+export type CampaignBranch = {
+  objective: string;
+  role: string;
+  done: string | null;
+  status: string;
+  depth: number;
+  turns: number;
+  toolCalls: number;
+  retrieved: number;
+  inferred: number;
+  unverified: number;
+  criterion: "met" | "unmet" | "unknown";
+  nextActions: string[];
+  taskIds: string[];
+};
+
 export type AgentCampaign = {
   id: string;
   investigationId: string;
   kind: "burrow" | "tribunal" | "frontier";
   subjectId: string;
+  /** The objective the campaign was launched with, when it was a fork or resume rather than a plain subject. */
+  objective: string | null;
   traces: AgentTraceRecord[];
+  /** Per-branch purpose, status, trail, and criterion (burrow campaigns). */
+  branches: CampaignBranch[];
+  /** Ledger delta measured at the end of the campaign. */
+  outcome: { claims: number; hypotheses: number; artifacts: number; openQuestions: number; contradictions: number } | null;
   recordedAt: string;
 };
 

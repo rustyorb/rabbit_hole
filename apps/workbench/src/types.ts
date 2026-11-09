@@ -213,11 +213,30 @@ export type AgentTraceRecord = {
   error: string | null;
 };
 
+export type CampaignBranch = {
+  objective: string;
+  role: string;
+  done: string | null;
+  status: string;
+  depth: number;
+  turns: number;
+  toolCalls: number;
+  retrieved: number;
+  inferred: number;
+  unverified: number;
+  criterion: "met" | "unmet" | "unknown";
+  nextActions: string[];
+  taskIds: string[];
+};
+
 export type AgentCampaign = {
   id: string;
   kind: string;
   subjectId: string;
+  objective: string | null;
   traces: AgentTraceRecord[];
+  branches: CampaignBranch[];
+  outcome: { claims: number; hypotheses: number; artifacts: number; openQuestions: number; contradictions: number } | null;
   recordedAt: string;
 };
 

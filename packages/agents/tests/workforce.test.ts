@@ -237,6 +237,86 @@ describe("agent workforce", () => {
     expect(recorded?.subjectId).toBe(dossier.entities[0]?.id);
   });
 
+  test("every branch gets a measured outcome: status, trail, criterion, and the ledger delta", async () => {
+    const { store, investigationId, claimId, text } = seed();
+    const queues: Record<string, string[]> = {
+      planner: [
+        JSON.stringify({
+          action: "finish",
+          tasks: [
+            { role: "investigator", objective: "Trace the shipment.", done: "A held artifact names Harbor Station as the destination." },
+            { role: "source", objective: "Find the receiving log.", done: "The receiving log is held as an artifact." },
+          ],
+          findings: [],
+          uncertainty: "",
+          nextActions: [],
+        }),
+      ],
+      investigator: [
+        JSON.stringify({ action: "tool", tool: "search", input: { query: "Harbor Station" } }),
+        JSON.stringify({
+          action: "finish",
+          tasks: [],
+          findings: [{ text, kind: "retrieved", subjectId: claimId }, { text: "The destination was probably final.", kind: "inference", subjectId: claimId }],
+          uncertainty: "",
+          nextActions: ["Look for the Harbor Station receiving book."],
+        }),
+      ],
+      source: [JSON.stringify({ action: "finish", tasks: [], findings: [{ text: "No receiving log is held.", kind: "inference", subjectId: null }], uncertainty: "", nextActions: [] })],
+    };
+    const model = {
+      id: "role-scripted",
+      async complete(input: { system: string }) {
+        const role = /You are the (\w+) agent/.exec(input.system)?.[1] ?? "";
+        const next = queues[role]?.shift();
+        if (!next) throw new Error(`No scripted reply left for ${role}.`);
+        return next;
+      },
+    };
+    const result = await investigate({ store, model, investigationId, subjectId: claimId, depth: 1, maxTurns: 8, maxToolCalls: 4 });
+    const trace = result.branches.find((branch) => branch.objective === "Trace the shipment.")!;
+    expect(trace).toMatchObject({ role: "investigator", status: "completed", turns: 2, toolCalls: 1, retrieved: 1, inferred: 1, unverified: 0, criterion: "met" });
+    expect(trace.nextActions).toEqual(["Look for the Harbor Station receiving book."]);
+    expect(trace.taskIds).toHaveLength(1);
+    const log = result.branches.find((branch) => branch.objective === "Find the receiving log.")!;
+    expect(log).toMatchObject({ role: "source", status: "completed", retrieved: 0, inferred: 1, criterion: "unmet" });
+    expect(result.outcome.hypotheses).toBe(2);
+    expect(result.outcome.claims).toBe(0);
+    expect(result.triggered).toEqual([]);
+  });
+
+  test("a fork runs the branch's follow-up as the objective and the campaign records it", async () => {
+    const { store, investigationId, claimId } = seed();
+    let plannerObjective = "";
+    const model = {
+      id: "fork-scripted",
+      async complete(input: { system: string; messages: { content: string }[] }) {
+        if (/planner agent/.test(input.system)) {
+          plannerObjective = input.messages[0]?.content ?? "";
+          return JSON.stringify({ action: "finish", tasks: [{ role: "investigator", objective: "Open the book." }], findings: [], uncertainty: "", nextActions: [] });
+        }
+        return JSON.stringify({ action: "finish", tasks: [], findings: [], uncertainty: "nothing held", nextActions: [] });
+      },
+    };
+    const result = await investigate({ store, model, investigationId, subjectId: claimId, objective: "Look for the Harbor Station receiving book.", depth: 1 });
+    expect(plannerObjective).toContain("Look for the Harbor Station receiving book.");
+    expect(result.branches[0]).toMatchObject({ objective: "Open the book.", status: "completed", criterion: "unknown", retrieved: 0 });
+    store.recordAgentCampaign({
+      investigationId,
+      kind: "burrow",
+      subjectId: claimId,
+      objective: "Look for the Harbor Station receiving book.",
+      traces: result.traces as unknown as Record<string, unknown>[],
+      branches: result.branches as unknown as Record<string, unknown>[],
+      outcome: result.outcome,
+    });
+    const campaign = store.readInvestigation(investigationId)!.agentCampaigns[0]!;
+    expect(campaign.objective).toBe("Look for the Harbor Station receiving book.");
+    expect(campaign.branches).toHaveLength(1);
+    expect(campaign.branches[0]?.criterion).toBe("unknown");
+    expect(campaign.outcome).toEqual({ claims: 0, hypotheses: 0, artifacts: 0, openQuestions: 0, contradictions: 0 });
+  });
+
   test("an aborted signal stops every lane before its next model call and the ledger says why", async () => {
     const { store, investigationId, claimId } = seed();
     const controller = new AbortController();

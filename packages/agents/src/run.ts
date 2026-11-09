@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { StoreError, type EvidenceStore } from "@rabbit-hole/evidence";
-import { parseAgentAction, roleContract, type AgentRole, type Finding } from "./contract.js";
+import { parseAgentAction, roleContract, type AgentRole, type Finding, type PlannedTask } from "./contract.js";
 import type { LanguageModel } from "./model.js";
 import { executeTool, type ToolOptions } from "./tools.js";
 
@@ -23,7 +23,7 @@ export type AgentTrace = {
   findings: Finding[];
   uncertainty: string;
   nextActions: string[];
-  tasks: { role: AgentRole; objective: string }[];
+  tasks: PlannedTask[];
   contradictions: { claimId: string; otherClaimId: string }[];
   error: string | null;
 };

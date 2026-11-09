@@ -12,9 +12,16 @@ export type ToolAction = {
   input: Record<string, unknown>;
 };
 
+export type PlannedTask = {
+  role: AgentRole;
+  objective: string;
+  /** Explicit completion criterion: what evidence would mean this task is done. */
+  done: string | null;
+};
+
 export type FinishAction = {
   action: "finish";
-  tasks: { role: AgentRole; objective: string }[];
+  tasks: PlannedTask[];
   findings: Finding[];
   uncertainty: string;
   nextActions: string[];
@@ -33,7 +40,7 @@ export function roleContract(role: AgentRole): string {
     "You are not a narrator. You may only know what a tool observation just returned.",
     "Reply with one JSON object and no other text.",
     'To use a tool: {"action":"tool","tool":"search|read_artifact|list_artifacts|list_claims|list_questions|propose_hypothesis|fetch_url","input":{}}',
-    'To stop: {"action":"finish","tasks":[{"role":"investigator","objective":"..."}],"findings":[{"text":"...","kind":"retrieved|inference|unverified","subjectId":null}],"uncertainty":"...","nextActions":["..."]}',
+    'To stop: {"action":"finish","tasks":[{"role":"investigator","objective":"...","done":"what evidence would complete this task"}],"findings":[{"text":"...","kind":"retrieved|inference|unverified","subjectId":null}],"uncertainty":"...","nextActions":["..."]}',
     "kind=retrieved is allowed only for text that appeared in a tool observation in this task.",
     "propose_hypothesis stores an inference. It does not create a source-backed claim and it does not assign an epistemic label.",
     "search input is {query}. read_artifact input is {artifactId}. list_artifacts input is {}. list_claims input is {status?}. list_questions input is {}. propose_hypothesis input is {text, subjectId, kind}. fetch_url input is {url} and preserves the snapshot as an artifact.",
@@ -44,7 +51,7 @@ export function roleContract(role: AgentRole): string {
 function duty(role: AgentRole): string {
   switch (role) {
     case "planner":
-      return "Break the objective into at most three tasks. Prefer the investigator. Do not investigate yourself. Finish immediately with tasks.";
+      return "Break the objective into at most three evidence-seeking tasks, each with a done criterion naming the evidence that would complete it. Prefer the investigator. Do not investigate yourself. Finish immediately with tasks.";
     case "investigator":
       return "Follow the objective through the ledger. Search and read before you infer. Then finish with what the tools showed, what you infer, and what is still open.";
     case "evidence":
@@ -153,9 +160,9 @@ function parseContradictions(value: unknown): { claimId: string; otherClaimId: s
   return pairs;
 }
 
-function parseTasks(value: unknown): { role: AgentRole; objective: string }[] {
+function parseTasks(value: unknown): PlannedTask[] {
   if (!Array.isArray(value)) return [];
-  const tasks: { role: AgentRole; objective: string }[] = [];
+  const tasks: PlannedTask[] = [];
   for (const item of value) {
     if (!item || typeof item !== "object") continue;
     const record = item as Record<string, unknown>;
@@ -163,7 +170,8 @@ function parseTasks(value: unknown): { role: AgentRole; objective: string }[] {
     const objective = record["objective"];
     if (typeof role !== "string" || !roles.has(role as AgentRole) || role === "planner") continue;
     if (typeof objective !== "string" || !objective.trim()) continue;
-    tasks.push({ role: role as AgentRole, objective: objective.trim() });
+    const done = record["done"] ?? record["completion"] ?? record["criterion"];
+    tasks.push({ role: role as AgentRole, objective: objective.trim(), done: typeof done === "string" && done.trim() ? done.trim() : null });
     if (tasks.length === 3) break;
   }
   return tasks;
