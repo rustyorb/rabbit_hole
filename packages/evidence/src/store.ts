@@ -477,6 +477,67 @@ export class EvidenceStore {
     return { operationId, duplicate: false };
   }
 
+  /** A fresh snapshot of the same source replaced an older one. Both stay; the link says which is newer. */
+  recordSupersession(investigationId: string, newArtifactId: string, oldArtifactId: string, author: string): { operationId: string } {
+    const dossier = this.readInvestigation(investigationId);
+    if (!dossier) throw new StoreError("not_found", "Investigation not found.");
+    if (newArtifactId === oldArtifactId) throw new StoreError("bad_request", "An artifact cannot supersede itself.");
+    const ids = new Set(dossier.artifacts.map((artifact) => artifact.id));
+    if (!ids.has(newArtifactId) || !ids.has(oldArtifactId)) {
+      throw new StoreError("bad_request", "Both artifacts must belong to this investigation.");
+    }
+    const operationId = this.id();
+    const linkId = this.id();
+    const recordedAt = this.now();
+    this.tx(() => {
+      this.appendOperation(operationId, investigationId, "frontier.change", "completed", `Source changed; new snapshot supersedes ${oldArtifactId.slice(0, 8)} (by ${author}).`, newArtifactId, recordedAt);
+      this.append({
+        id: linkId,
+        streamId: linkId,
+        type: "relationship.linked",
+        payload: { investigationId, fromId: newArtifactId, toId: oldArtifactId, kind: "supersedes", author },
+        validFrom: null,
+        validTo: null,
+        recordedAt,
+        causedBy: operationId,
+        supersedes: null,
+      });
+    });
+    return { operationId };
+  }
+
+  recordBriefing(input: {
+    investigationId: string;
+    title: string;
+    lines: { text: string; subjectId: string | null }[];
+    actions: string[];
+  }): { briefingId: string } {
+    this.requireInvestigation(input.investigationId);
+    const briefingId = this.id();
+    const operationId = this.id();
+    const recordedAt = this.now();
+    this.tx(() => {
+      this.appendOperation(operationId, input.investigationId, "frontier.briefing", "completed", `${input.title}: ${input.lines.length} change${input.lines.length === 1 ? "" : "s"}.`, null, recordedAt);
+      this.append({
+        id: briefingId,
+        streamId: briefingId,
+        type: "frontier.briefing",
+        payload: {
+          investigationId: input.investigationId,
+          title: input.title,
+          lines: input.lines.slice(0, 40),
+          actions: input.actions.slice(0, 10),
+        },
+        validFrom: null,
+        validTo: null,
+        recordedAt,
+        causedBy: operationId,
+        supersedes: null,
+      });
+    });
+    return { briefingId };
+  }
+
   tombstone(investigationId: string, targetId: string, targetKind: "artifact" | "claim" | "entity"): { operationId: string } {
     const dossier = this.readInvestigation(investigationId);
     if (!dossier) throw new StoreError("not_found", "Investigation not found.");

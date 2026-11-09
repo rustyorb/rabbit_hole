@@ -12,6 +12,16 @@ export type AgentTrace = {
   error: string | null;
 };
 
+export type FrontierResult = {
+  traces: AgentTrace[];
+  targets: string[];
+  fetched: { url: string; artifactId: string; claims: number }[];
+  changed: { url: string; oldArtifactId: string; newArtifactId: string }[];
+  skipped: { subjectId: string; reason: string }[];
+  briefingId: string | null;
+  dossier: Dossier;
+};
+
 async function fail(response: Response): Promise<never> {
   const body = (await response.json().catch(() => null)) as { message?: string } | null;
   throw new Error(body?.message ?? `Request failed (${response.status}).`);
@@ -226,14 +236,14 @@ export const api = {
     return body.dossier;
   },
 
-  async frontier(id: string): Promise<{ traces: AgentTrace[]; dossier: Dossier; targets: string[] }> {
+  async frontier(id: string): Promise<FrontierResult> {
     const response = await fetch(`/api/investigations/${id}/frontier`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ limit: 3 }),
     });
     if (!response.ok) return fail(response);
-    return response.json() as Promise<{ traces: AgentTrace[]; dossier: Dossier; targets: string[] }>;
+    return response.json() as Promise<FrontierResult>;
   },
 
   async tribunal(

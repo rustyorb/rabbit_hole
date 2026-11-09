@@ -583,7 +583,13 @@ export function App() {
                 .frontier(dossier.investigation.id)
                 .then((result) => {
                   setDossier(result.dossier);
-                  setStatus(`Frontier revisited ${result.targets.length} questions.`);
+                  const parts = [
+                    `${result.fetched.length} source${result.fetched.length === 1 ? "" : "s"} fetched`,
+                    `${result.changed.length} changed`,
+                    `${result.traces.length} agent run${result.traces.length === 1 ? "" : "s"}`,
+                    `${result.skipped.length} skipped`,
+                  ];
+                  setStatus(`Frontier pass: ${parts.join(", ")}.${result.briefingId ? " Briefing on the ledger." : ""}`);
                 })
                 .catch((error: unknown) => setStatus(message(error)));
             }}
@@ -597,6 +603,15 @@ export function App() {
                 .then(() => openDossier(dossier.investigation.id))
                 .then(() => setStatus(`Ledger cap raised to ${limit} operations.`))
                 .catch((error: unknown) => setStatus(message(error)));
+            }}
+            onSelectSubject={(subjectId) => {
+              const kind = dossier.artifacts.some((item) => item.id === subjectId)
+                ? "artifact"
+                : dossier.entities.some((item) => item.id === subjectId)
+                  ? "entity"
+                  : "claim";
+              setSelection({ kind, id: subjectId });
+              setView("inspector");
             }}
           />
         ) : view === "search" ? (
@@ -1333,6 +1348,7 @@ function AgentsView({
   onFrontier,
   onScheduleSaved,
   onRaiseBudget,
+  onSelectSubject,
 }: {
   dossier: Dossier;
   modelNote: string;
@@ -1341,6 +1357,7 @@ function AgentsView({
   onFrontier: () => void;
   onScheduleSaved: (dossier: Dossier) => void;
   onRaiseBudget: (limit: number) => void;
+  onSelectSubject: (subjectId: string) => void;
 }) {
   const steps = dossier.operations.filter((operation) => operation.kind.startsWith("agent."));
   const toolSteps = steps.filter((operation) => operation.kind === "agent.tool");
@@ -1367,9 +1384,12 @@ function AgentsView({
       </section>
       <section>
         <h2>Frontier</h2>
-        <p className="muted">Revisit up to three open questions with the same tool budget rules.</p>
+        <p className="muted">
+          One pass: re-fetch watched sources, fetch cited sources that are not held, then burrow conflicts and open questions. Every
+          target becomes a campaign; subjects worked in the last 6h are skipped.
+        </p>
         <button type="button" onClick={onFrontier}>
-          Revisit open questions
+          Run a Frontier pass
         </button>
         <button
           type="button"
@@ -1390,6 +1410,34 @@ function AgentsView({
             {dossier.frontierSchedule.nextDueAt.slice(0, 16).replace("T", " ")}
           </p>
         )}
+      </section>
+      <section>
+        <h2>Discovery briefings</h2>
+        {dossier.briefings.length === 0 && <p className="muted">No Frontier pass has reported yet.</p>}
+        <ol className="briefings">
+          {[...dossier.briefings].reverse().map((briefing) => (
+            <li key={briefing.id}>
+              <strong>{briefing.title}</strong>
+              <span className="muted"> · {briefing.recordedAt.slice(0, 16).replace("T", " ")}</span>
+              <ul>
+                {briefing.lines.map((line, index) => (
+                  <li key={`${briefing.id}-${index}`}>
+                    {line.subjectId ? (
+                      <button type="button" className="link" onClick={() => onSelectSubject(line.subjectId!)}>
+                        {line.text}
+                      </button>
+                    ) : (
+                      line.text
+                    )}
+                  </li>
+                ))}
+              </ul>
+              {briefing.actions.length > 0 && (
+                <p className="muted small">Next: {briefing.actions.join(" ")}</p>
+              )}
+            </li>
+          ))}
+        </ol>
       </section>
       <section>
         <h2>Launch</h2>

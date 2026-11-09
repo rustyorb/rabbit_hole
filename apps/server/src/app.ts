@@ -5,6 +5,7 @@ import {
   investigate,
   modelConfigHelp,
   revisitOpenQuestions,
+  type FrontierRun,
   type LanguageModel,
   type ToolOptions,
 } from "@rabbit-hole/agents";
@@ -211,25 +212,15 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
   });
 
   app.post("/api/investigations/:id/frontier", async (c) => {
-    if (!model) return c.json({ error: "model_unavailable", message: modelHelp() }, 503);
     const body = await readJson(c.req.raw);
     try {
-      const result = await revisitOpenQuestions({
-        store,
-        model,
-        investigationId: c.req.param("id"),
+      const result = await runFrontierPass(store, model, toolOptions, c.req.param("id"), {
         limit: numberBody(body, "limit") ?? 3,
         maxTurns: numberBody(body, "maxTurns") ?? 14,
         maxToolCalls: numberBody(body, "maxToolCalls") ?? 10,
-        toolOptions,
+        actor: "analyst",
       });
-      store.recordAgentCampaign({
-        investigationId: c.req.param("id"),
-        kind: "frontier",
-        subjectId: result.targets[0] ?? "none",
-        traces: result.traces as unknown as Record<string, unknown>[],
-      });
-      return c.json({ traces: result.traces, targets: result.targets, dossier: store.readInvestigation(c.req.param("id")) });
+      return c.json({ ...result, dossier: store.readInvestigation(c.req.param("id")) });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Frontier revisit failed.";
       return c.json({ error: "bad_request", message }, 400);
@@ -372,6 +363,70 @@ function asOfFrom(query: Record<string, string | undefined>): AsOf | undefined {
   if (query["recordedAt"]) asOf.recordedAt = query["recordedAt"];
   if (query["validTime"]) asOf.validTime = query["validTime"];
   return query["recordedAt"] || query["validTime"] ? asOf : undefined;
+}
+
+/** One Frontier pass with every target recorded as its own campaign, so cooldowns work per subject. */
+export async function runFrontierPass(
+  store: EvidenceStore,
+  model: LanguageModel | null,
+  toolOptions: ToolOptions | undefined,
+  investigationId: string,
+  options: { limit: number; maxTurns: number; maxToolCalls: number; actor: string },
+): Promise<FrontierRun> {
+  const result = await revisitOpenQuestions({
+    store,
+    model,
+    investigationId,
+    limit: options.limit,
+    maxTurns: options.maxTurns,
+    maxToolCalls: options.maxToolCalls,
+    toolOptions,
+    actor: options.actor,
+  });
+  const subjects = result.targets.length > 0 ? result.targets : ["none"];
+  for (const subjectId of subjects) {
+    try {
+      store.recordAgentCampaign({
+        investigationId,
+        kind: "frontier",
+        subjectId,
+        traces: result.traces as unknown as Record<string, unknown>[],
+      });
+    } catch {
+      // Budget refused the campaign record; the briefing and artifacts are already on the ledger.
+    }
+  }
+  return result;
+}
+
+/**
+ * Scheduled autonomy: every investigation with a due Frontier schedule gets one pass, then the
+ * schedule is advanced by its own interval. Returns the ids that ran.
+ */
+export async function runDueFrontiers(
+  store: EvidenceStore,
+  model: LanguageModel | null,
+  toolOptions: ToolOptions | undefined,
+  now: Date = new Date(),
+): Promise<string[]> {
+  const ran: string[] = [];
+  for (const investigation of store.listInvestigations()) {
+    const dossier = store.readInvestigation(investigation.id);
+    const schedule = dossier?.frontierSchedule;
+    if (!schedule || Date.parse(schedule.nextDueAt) > now.getTime()) continue;
+    try {
+      await runFrontierPass(store, model, toolOptions, investigation.id, { limit: 3, maxTurns: 14, maxToolCalls: 10, actor: "frontier" });
+    } catch {
+      // A failed pass must not stop the others; the next tick retries after the interval.
+    }
+    try {
+      store.scheduleFrontier({ investigationId: investigation.id, intervalHours: schedule.intervalHours });
+    } catch {
+      // Budget refused; the stale schedule will be retried next tick and skipped if still refused.
+    }
+    ran.push(investigation.id);
+  }
+  return ran;
 }
 
 async function readJson(request: Request): Promise<Record<string, unknown>> {

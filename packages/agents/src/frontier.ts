@@ -1,38 +1,169 @@
-import type { EvidenceStore } from "@rabbit-hole/evidence";
+import type { EvidenceStore, OpenQuestion } from "@rabbit-hole/evidence";
 import type { LanguageModel } from "./model.js";
 import { investigate } from "./burrow.js";
 import type { AgentTrace } from "./run.js";
-import type { ToolOptions } from "./tools.js";
+import { preserveUrl, type ToolOptions } from "./tools.js";
 
-/** Bounded revisit of open questions — not full autonomous monitoring yet. */
+export type FrontierRun = {
+  traces: AgentTrace[];
+  /** Subject ids the run acted on, in priority order. */
+  targets: string[];
+  fetched: { url: string; artifactId: string; claims: number }[];
+  changed: { url: string; oldArtifactId: string; newArtifactId: string }[];
+  skipped: { subjectId: string; reason: string }[];
+  briefingId: string | null;
+};
+
+/**
+ * One bounded Frontier pass. Order of work is by expected information gain per unit of budget:
+ *  1. change detection on watched URL sources (cheap, deterministic, may invalidate claims),
+ *  2. missing sources cited by held artifacts (one fetch closes a question outright),
+ *  3. conflicts between anchored claims (a targeted burrow for a third source),
+ *  4. watched subjects and remaining questions (a shallow burrow each).
+ * Subjects already campaigned recently are skipped so the Frontier does not circle.
+ */
 export async function revisitOpenQuestions(input: {
   store: EvidenceStore;
-  model: LanguageModel;
+  model: LanguageModel | null;
   investigationId: string;
   limit?: number | undefined;
   maxTurns?: number | undefined;
   maxToolCalls?: number | undefined;
   toolOptions?: ToolOptions | undefined;
-}): Promise<{ traces: AgentTrace[]; targets: string[] }> {
+  /** Skip subjects with a campaign newer than this many hours. Default 6. */
+  cooldownHours?: number | undefined;
+  /** "frontier" for scheduled runs, "analyst" when a person pressed the button. */
+  actor?: string | undefined;
+}): Promise<FrontierRun> {
   const dossier = input.store.readInvestigation(input.investigationId);
   if (!dossier) throw new Error("Investigation not found.");
-  const fromWatches = dossier.watches.map((watch) => watch.subjectId);
-  const fromQuestions = dossier.openQuestions.map((question) => question.subjectId);
-  const targets = [...new Set([...fromWatches, ...fromQuestions])].slice(0, input.limit ?? 3);
-  const traces: AgentTrace[] = [];
-  for (const subjectId of targets) {
-    if (traces.length > 0 && traces.reduce((sum, trace) => sum + trace.turns, 0) >= (input.maxTurns ?? 12)) break;
-    const run = await investigate({
+  const actor = input.actor ?? "frontier";
+  const limit = input.limit ?? 3;
+  const cooldownMs = (input.cooldownHours ?? 6) * 3_600_000;
+  const now = Date.now();
+  const recent = new Set(
+    dossier.agentCampaigns.filter((campaign) => now - Date.parse(campaign.recordedAt) < cooldownMs).map((campaign) => campaign.subjectId),
+  );
+
+  const run: FrontierRun = { traces: [], targets: [], fetched: [], changed: [], skipped: [], briefingId: null };
+  const lines: { text: string; subjectId: string | null }[] = [];
+  const actions: string[] = [];
+
+  // 1. Change detection on watched URL artifacts.
+  const watchedArtifacts = dossier.watches
+    .map((watch) => dossier.artifacts.find((artifact) => artifact.id === watch.subjectId))
+    .filter((artifact): artifact is NonNullable<typeof artifact> => Boolean(artifact?.sourceUrl));
+  for (const artifact of watchedArtifacts) {
+    const url = artifact.sourceUrl!;
+    const result = await preserveUrl(input.store, input.investigationId, url, actor, input.toolOptions);
+    if ("error" in result) {
+      lines.push({ text: `${url} could not be re-fetched: ${result.error}`, subjectId: artifact.id });
+      continue;
+    }
+    if (result.duplicate) {
+      lines.push({ text: `${artifact.title} is unchanged at ${url}.`, subjectId: artifact.id });
+      continue;
+    }
+    input.store.recordSupersession(input.investigationId, result.artifactId, artifact.id, actor);
+    run.changed.push({ url, oldArtifactId: artifact.id, newArtifactId: result.artifactId });
+    const dependent = dossier.claims.filter((claim) => claim.artifactId === artifact.id).length;
+    lines.push({
+      text: `${artifact.title} changed at ${url}. New snapshot preserved; ${dependent} claim${dependent === 1 ? "" : "s"} anchored to the old snapshot should be re-read.`,
+      subjectId: result.artifactId,
+    });
+    actions.push(`Compare the two snapshots of ${artifact.title} and re-anchor affected claims.`);
+  }
+
+  // 2. Missing sources: fetch and preserve. One fetch closes the question.
+  const missing = dossier.openQuestions.filter((question): question is OpenQuestion & { target: string } => question.kind === "missing_source" && Boolean(question.target));
+  for (const question of missing.slice(0, limit)) {
+    if (recent.has(question.target)) {
+      run.skipped.push({ subjectId: question.target, reason: "fetched recently" });
+      continue;
+    }
+    run.targets.push(question.target);
+    const result = await preserveUrl(input.store, input.investigationId, question.target, actor, input.toolOptions);
+    if ("error" in result) {
+      lines.push({ text: `Cited source ${question.target} could not be fetched: ${result.error}`, subjectId: question.subjectId });
+      continue;
+    }
+    run.fetched.push({ url: question.target, artifactId: result.artifactId, claims: result.claimIds.length });
+    lines.push({
+      text: `Fetched cited source ${question.target}: ${result.claimIds.length} claim${result.claimIds.length === 1 ? "" : "s"} extracted and anchored.`,
+      subjectId: result.artifactId,
+    });
+    if (result.claimIds.length > 0) actions.push(`Read the new claims from ${question.target} against the claim that cited it.`);
+  }
+
+  // 3 & 4. Conflicts, then watched subjects and remaining questions — each a shallow burrow.
+  const ranked: { subjectId: string; objective: string }[] = [];
+  for (const question of dossier.openQuestions) {
+    if (question.kind === "conflict") {
+      ranked.push({
+        subjectId: question.subjectId,
+        objective: `Two anchored claims disagree: ${question.text} Find a third independent artifact or the earlier primary document. ${question.resolution}`,
+      });
+    }
+  }
+  for (const watch of dossier.watches) {
+    if (dossier.artifacts.some((artifact) => artifact.id === watch.subjectId)) continue;
+    ranked.push({ subjectId: watch.subjectId, objective: `Watched subject: ${watch.label}. Look for anything new in the ledger that bears on it.` });
+  }
+  for (const question of dossier.openQuestions) {
+    if (question.kind === "conflict" || question.kind === "missing_source") continue;
+    ranked.push({ subjectId: question.subjectId, objective: `Open question (${question.kind}): ${question.text} ${question.resolution}` });
+  }
+
+  const budgetTurns = input.maxTurns ?? 12;
+  let spentTurns = 0;
+  const seen = new Set<string>();
+  for (const item of ranked) {
+    if (run.targets.length >= limit) break;
+    if (seen.has(item.subjectId)) continue;
+    seen.add(item.subjectId);
+    if (recent.has(item.subjectId)) {
+      run.skipped.push({ subjectId: item.subjectId, reason: "campaigned recently" });
+      continue;
+    }
+    if (!input.model) {
+      run.skipped.push({ subjectId: item.subjectId, reason: "no model configured" });
+      continue;
+    }
+    if (spentTurns >= budgetTurns) break;
+    run.targets.push(item.subjectId);
+    const burrow = await investigate({
       store: input.store,
       model: input.model,
       investigationId: input.investigationId,
-      subjectId,
+      subjectId: item.subjectId,
+      objective: item.objective,
       depth: 1,
-      maxTurns: input.maxTurns ?? 12,
+      maxTurns: Math.max(3, budgetTurns - spentTurns),
       maxToolCalls: input.maxToolCalls ?? 8,
       toolOptions: input.toolOptions,
     });
-    traces.push(...run.traces);
+    run.traces.push(...burrow.traces);
+    spentTurns += burrow.traces.reduce((sum, trace) => sum + trace.turns, 0);
+    const findings = burrow.traces.flatMap((trace) => trace.findings);
+    const completed = burrow.traces.filter((trace) => trace.status === "completed").length;
+    lines.push({
+      text: `Burrowed ${item.subjectId.slice(0, 8)}: ${burrow.traces.length} agent${burrow.traces.length === 1 ? "" : "s"}, ${completed} finished, ${findings.length} finding${findings.length === 1 ? "" : "s"} recorded as hypotheses.`,
+      subjectId: item.subjectId,
+    });
   }
-  return { traces, targets };
+
+  if (lines.length > 0) {
+    try {
+      const briefing = input.store.recordBriefing({
+        investigationId: input.investigationId,
+        title: `Frontier pass by ${actor}`,
+        lines,
+        actions: actions.length > 0 ? actions : ["Nothing new changed the picture. Lower the revisit interval or add watch targets."],
+      });
+      run.briefingId = briefing.briefingId;
+    } catch {
+      // The ledger refused the briefing (budget). The run result still carries it.
+    }
+  }
+  return run;
 }

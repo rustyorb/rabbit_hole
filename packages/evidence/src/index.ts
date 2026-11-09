@@ -15,6 +15,7 @@ export type {
   GraphNode,
   GlobalSearchHit,
   WatchTarget,
+  Briefing,
   AgentCampaign,
   AgentTraceRecord,
   CitationReport,

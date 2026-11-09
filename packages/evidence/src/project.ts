@@ -9,6 +9,7 @@ import type {
   GraphEdge,
   GraphNode,
   AgentCampaign,
+  Briefing,
   FrontierSchedule,
   GlobalSearchHit,
   Hypothesis,
@@ -36,6 +37,7 @@ type Fold = {
   hypotheses: Hypothesis[];
   watches: WatchTarget[];
   frontierSchedule: FrontierSchedule | null;
+  briefings: Briefing[];
   campaigns: AgentCampaign[];
   contradictions: { id: string; investigationId: string; claimId: string; otherClaimId: string }[];
   hidden: Set<string>;
@@ -60,6 +62,7 @@ export function project(events: StoredEvent[], asOf?: AsOf): Fold {
     hypotheses: [],
     watches: [],
     frontierSchedule: null,
+    briefings: [],
     campaigns: [],
     contradictions: [],
     hidden: new Set(),
@@ -132,7 +135,7 @@ export function dossierFrom(events: StoredEvent[], investigationId: string, asOf
 
   const edges: GraphEdge[] = relationships
     .filter((rel) => {
-      if (rel.kind === "cites") return artifactIds.has(rel.fromId) && artifactIds.has(rel.toId);
+      if (rel.kind === "cites" || rel.kind === "supersedes") return artifactIds.has(rel.fromId) && artifactIds.has(rel.toId);
       return claimIds.has(rel.fromId) && (artifactIds.has(rel.toId) || entityIds.has(rel.toId));
     })
     .map((rel) => ({ id: rel.id, from: rel.fromId, to: rel.toId, kind: rel.kind }));
@@ -169,6 +172,7 @@ export function dossierFrom(events: StoredEvent[], investigationId: string, asOf
     hypotheses: fold.hypotheses.filter((item) => item.investigationId === investigationId),
     watches: fold.watches.filter((item) => item.investigationId === investigationId),
     frontierSchedule: fold.frontierSchedule?.investigationId === investigationId ? fold.frontierSchedule : null,
+    briefings: fold.briefings.filter((item) => item.investigationId === investigationId),
     agentCampaigns: fold.campaigns.filter((item) => item.investigationId === investigationId),
     identityCandidates,
     identityMerges: activeMerges.map((merge) => ({ id: merge.id, label: merge.label, entityIds: merge.entityIds })),
@@ -312,6 +316,23 @@ function apply(fold: Fold, event: StoredEvent): void {
         end: numberField(payload, "end"),
         entityIds: [],
         validFrom: event.validFrom,
+      });
+      return;
+    }
+    case "frontier.briefing": {
+      const rawLines = Array.isArray(payload["lines"]) ? (payload["lines"] as unknown[]) : [];
+      fold.briefings.push({
+        id: event.streamId,
+        investigationId: stringField(payload, "investigationId"),
+        title: stringField(payload, "title") || "Discovery briefing",
+        lines: rawLines.flatMap((line) => {
+          if (!line || typeof line !== "object") return [];
+          const record = line as Record<string, unknown>;
+          const text = stringField(record, "text");
+          return text ? [{ text, subjectId: stringField(record, "subjectId") || null }] : [];
+        }),
+        actions: Array.isArray(payload["actions"]) ? (payload["actions"] as unknown[]).filter((item): item is string => typeof item === "string") : [],
+        recordedAt: event.recordedAt,
       });
       return;
     }

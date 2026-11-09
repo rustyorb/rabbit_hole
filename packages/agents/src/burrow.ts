@@ -8,6 +8,8 @@ export async function investigate(input: {
   model: LanguageModel;
   investigationId: string;
   subjectId: string;
+  /** Overrides the default "plan an investigation of this subject" with a targeted objective. */
+  objective?: string | undefined;
   depth?: number | undefined;
   maxTurns?: number | undefined;
   maxToolCalls?: number | undefined;
@@ -40,7 +42,7 @@ export async function investigate(input: {
     model: input.model,
     investigationId: input.investigationId,
     role: "planner",
-    objective: `Plan an investigation of this subject: ${subject}`,
+    objective: input.objective ? `${input.objective}\nSubject: ${subject}` : `Plan an investigation of this subject: ${subject}`,
     context,
     budget,
     toolOptions: input.toolOptions,

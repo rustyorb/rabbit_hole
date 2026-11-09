@@ -187,6 +187,9 @@ mark { background: var(--mark); color: var(--text); padding: 0 2px; }
 .badge.contested, .badge.contradicted, .badge.conflict { color: var(--red); }
 .badge.missing_source { color: var(--amber); }
 .small { font-size: 12px; margin: 2px 0 0 0; }
+button.link { background: none; border: none; padding: 0; color: var(--blue); text-align: left; cursor: pointer; font: inherit; text-decoration: underline dotted; }
+.briefings { display: flex; flex-direction: column; gap: 12px; padding-left: 18px; }
+.briefings ul { margin: 4px 0 0 0; padding-left: 16px; }
 .warn { color: var(--amber); font-family: var(--mono); font-size: 12px; }
 .edge.same_as { stroke: var(--green); stroke-dasharray: 2 3; }
 .badge.hypothetical { color: var(--muted); }

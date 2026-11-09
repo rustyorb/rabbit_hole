@@ -2,6 +2,7 @@ export type EventType =
   | "investigation.opened"
   | "investigation.retitled"
   | "investigation.budget_raised"
+  | "frontier.briefing"
   | "artifact.preserved"
   | "entity.noted"
   | "claim.asserted"
@@ -176,6 +177,17 @@ export type FrontierSchedule = {
   recordedAt: string;
 };
 
+/** A source-linked record of what an autonomous run changed and what it recommends. */
+export type Briefing = {
+  id: string;
+  investigationId: string;
+  title: string;
+  /** Each line names what changed; ids reference artifacts, claims, or questions. */
+  lines: { text: string; subjectId: string | null }[];
+  actions: string[];
+  recordedAt: string;
+};
+
 export type GlobalSearchHit = SearchHit & {
   investigationId: string;
   investigationTitle: string;
@@ -224,6 +236,7 @@ export type Dossier = {
   hypotheses: Hypothesis[];
   watches: WatchTarget[];
   frontierSchedule: FrontierSchedule | null;
+  briefings: Briefing[];
   agentCampaigns: AgentCampaign[];
   identityCandidates: IdentityCandidate[];
   identityMerges: IdentityMerge[];

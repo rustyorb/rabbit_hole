@@ -73,6 +73,14 @@ export type IdentityMerge = {
   entityIds: string[];
 };
 
+export type Briefing = {
+  id: string;
+  title: string;
+  lines: { text: string; subjectId: string | null }[];
+  actions: string[];
+  recordedAt: string;
+};
+
 export type OpenQuestion = {
   id: string;
   kind: string;
@@ -109,6 +117,7 @@ export type Dossier = {
   hypotheses: Hypothesis[];
   watches: WatchTarget[];
   frontierSchedule: { intervalHours: number; nextDueAt: string; recordedAt: string } | null;
+  briefings: Briefing[];
   agentCampaigns: AgentCampaign[];
   identityCandidates: IdentityCandidate[];
   identityMerges: IdentityMerge[];
