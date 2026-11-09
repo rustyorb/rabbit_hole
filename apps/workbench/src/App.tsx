@@ -585,6 +585,10 @@ export function App() {
                 })
                 .catch((error: unknown) => setStatus(message(error)));
             }}
+            onScheduleSaved={(next) => {
+              setDossier(next);
+              setStatus("Frontier revisit scheduled on the ledger.");
+            }}
           />
         ) : view === "search" ? (
           <SearchView
@@ -1303,12 +1307,14 @@ function AgentsView({
   onInvestigate,
   onTribunal,
   onFrontier,
+  onScheduleSaved,
 }: {
   dossier: Dossier;
   modelNote: string;
   onInvestigate: (subjectId: string) => void;
   onTribunal: (claimId: string) => void;
   onFrontier: () => void;
+  onScheduleSaved: (dossier: Dossier) => void;
 }) {
   const steps = dossier.operations.filter((operation) => operation.kind.startsWith("agent."));
   const toolSteps = steps.filter((operation) => operation.kind === "agent.tool");
@@ -1332,6 +1338,25 @@ function AgentsView({
         <button type="button" onClick={onFrontier}>
           Revisit open questions
         </button>
+        <button
+          type="button"
+          onClick={() => {
+            api
+              .scheduleFrontier(dossier.investigation.id, 24)
+              .then((next) => {
+                onScheduleSaved(next);
+              })
+              .catch(() => undefined);
+          }}
+        >
+          Schedule daily Frontier
+        </button>
+        {dossier.frontierSchedule && (
+          <p className="muted">
+            Scheduled every {dossier.frontierSchedule.intervalHours}h · next due{" "}
+            {dossier.frontierSchedule.nextDueAt.slice(0, 16).replace("T", " ")}
+          </p>
+        )}
       </section>
       <section>
         <h2>Launch</h2>

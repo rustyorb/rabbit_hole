@@ -734,6 +734,38 @@ export class EvidenceStore {
     });
   }
 
+  scheduleFrontier(input: { investigationId: string; intervalHours?: number }): { scheduleId: string; nextDueAt: string } {
+    this.requireInvestigation(input.investigationId);
+    const intervalHours = input.intervalHours ?? 24;
+    const scheduleId = this.id();
+    const operationId = this.id();
+    const recordedAt = this.now();
+    const nextDueAt = new Date(Date.now() + intervalHours * 3_600_000).toISOString();
+    this.tx(() => {
+      this.appendOperation(
+        operationId,
+        input.investigationId,
+        "frontier.scheduled",
+        "completed",
+        `Next revisit due ${nextDueAt.slice(0, 16).replace("T", " ")}`,
+        null,
+        recordedAt,
+      );
+      this.append({
+        id: scheduleId,
+        streamId: input.investigationId,
+        type: "investigation.frontier_scheduled",
+        payload: { investigationId: input.investigationId, intervalHours, nextDueAt },
+        validFrom: null,
+        validTo: null,
+        recordedAt,
+        causedBy: operationId,
+        supersedes: null,
+      });
+    });
+    return { scheduleId, nextDueAt };
+  }
+
   addWatch(input: { investigationId: string; subjectId: string; label?: string }): { watchId: string } {
     this.requireInvestigation(input.investigationId);
     const dossier = this.readInvestigation(input.investigationId);

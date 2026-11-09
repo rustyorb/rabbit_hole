@@ -188,6 +188,13 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
     }
   });
 
+  app.post("/api/investigations/:id/frontier/schedule", async (c) => {
+    const body = await readJson(c.req.raw);
+    const intervalHours = numberBody(body, "intervalHours") ?? 24;
+    const result = store.scheduleFrontier({ investigationId: c.req.param("id"), intervalHours });
+    return c.json({ ...result, dossier: store.readInvestigation(c.req.param("id")) });
+  });
+
   app.post("/api/investigations/:id/frontier", async (c) => {
     if (!model) return c.json({ error: "model_unavailable", message: modelHelp() }, 503);
     const body = await readJson(c.req.raw);
@@ -248,6 +255,33 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
         const result = await ingestFromUrl(store, investigationId, url, validFrom, toolOptions?.allowPrivateFetch ?? false);
         const dossier = citeMentionedTitles(store, investigationId, result.artifactId, result.text);
         return c.json({ result, dossier }, 201);
+      }
+      const fragments = Array.isArray(body["fragments"]) ? body["fragments"] : [];
+      if (fragments.length > 0) {
+        const validFrom = typeof body["validFrom"] === "string" && body["validFrom"] ? body["validFrom"] : null;
+        const results = [];
+        let dossier = store.readInvestigation(investigationId);
+        for (const entry of fragments.slice(0, 24)) {
+          if (!entry || typeof entry !== "object") continue;
+          const record = entry as Record<string, unknown>;
+          const text = typeof record["text"] === "string" ? record["text"] : "";
+          if (!text.trim()) continue;
+          const title = typeof record["title"] === "string" && record["title"].trim() ? record["title"] : "Text fragment";
+          const result = store.ingestDocument({
+            investigationId,
+            title,
+            mediaType: "text/plain",
+            filename: null,
+            bytes: Buffer.from(text, "utf8"),
+            text,
+            validFrom,
+            extraction: extractText(text),
+          });
+          results.push(result);
+          dossier = citeMentionedTitles(store, investigationId, result.artifactId, text) ?? dossier;
+        }
+        if (results.length === 0) return c.json({ error: "bad_request", message: "No fragments had text." }, 400);
+        return c.json({ results, dossier }, 201);
       }
       const text = typeof body["text"] === "string" ? body["text"] : "";
       if (!text.trim()) return c.json({ error: "bad_request", message: "Text is empty." }, 400);

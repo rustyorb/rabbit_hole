@@ -188,6 +188,15 @@ describe("foundation provenance", () => {
     expect(dossier?.watches.length).toBe(claimId ? 1 : 0);
   });
 
+  test("frontier schedule is projected on the dossier", () => {
+    const store = tempStore();
+    const investigation = store.openInvestigation("Watch");
+    const { nextDueAt } = store.scheduleFrontier({ investigationId: investigation.id, intervalHours: 12 });
+    const dossier = store.readInvestigation(investigation.id);
+    expect(dossier?.frontierSchedule?.nextDueAt).toBe(nextDueAt);
+    expect(dossier?.frontierSchedule?.intervalHours).toBe(12);
+  });
+
   test("agent campaigns persist on the ledger", () => {
     const store = tempStore();
     const investigation = store.openInvestigation("Agents");

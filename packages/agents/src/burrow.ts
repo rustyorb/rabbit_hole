@@ -49,21 +49,35 @@ export async function investigate(input: {
 
   const tasks = plan.tasks.length > 0 ? plan.tasks : [{ role: "investigator" as const, objective: `Investigate: ${subject}` }];
   const depth = Math.max(1, input.depth ?? 2);
-  for (const task of tasks) {
-    if (budget.turns >= budget.maxTurns) break;
-  await recurseInvestigator(
-      input.store,
-      input.model,
-      input.investigationId,
-      task.role === "adjudicator" ? "investigator" : task.role,
-      task.objective,
-      context,
-      budget,
-      depth,
-      traces,
-      input.toolOptions,
-    );
-  }
+  const branchTasks = tasks.slice(0, 3);
+  const branchBudget = (max: number) => ({
+    turns: 0,
+    toolCalls: 0,
+    maxTurns: Math.max(2, Math.floor(max / branchTasks.length)),
+    maxToolCalls: Math.max(2, Math.floor((input.maxToolCalls ?? 8) / branchTasks.length)),
+  });
+  await Promise.all(
+    branchTasks.map(async (task) => {
+      if (budget.turns >= budget.maxTurns) return;
+      const lane = branchBudget(budget.maxTurns - budget.turns);
+      const laneTraces: AgentTrace[] = [];
+      await recurseInvestigator(
+        input.store,
+        input.model,
+        input.investigationId,
+        task.role === "adjudicator" ? "investigator" : task.role,
+        task.objective,
+        context,
+        lane,
+        depth,
+        laneTraces,
+        input.toolOptions,
+      );
+      budget.turns += lane.turns;
+      budget.toolCalls += lane.toolCalls;
+      traces.push(...laneTraces);
+    }),
+  );
   return { traces };
 }
 

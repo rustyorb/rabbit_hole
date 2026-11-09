@@ -104,6 +104,7 @@ export type Dossier = {
   operations: Operation[];
   hypotheses: Hypothesis[];
   watches: WatchTarget[];
+  frontierSchedule: { intervalHours: number; nextDueAt: string; recordedAt: string } | null;
   agentCampaigns: AgentCampaign[];
   identityCandidates: IdentityCandidate[];
   identityMerges: IdentityMerge[];

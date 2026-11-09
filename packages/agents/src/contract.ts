@@ -8,7 +8,7 @@ export type Finding = {
 
 export type ToolAction = {
   action: "tool";
-  tool: "search" | "read_artifact" | "list_artifacts" | "list_questions" | "propose_hypothesis" | "fetch_url";
+  tool: "search" | "read_artifact" | "list_artifacts" | "list_claims" | "list_questions" | "propose_hypothesis" | "fetch_url";
   input: Record<string, unknown>;
 };
 
@@ -22,7 +22,7 @@ export type FinishAction = {
 
 export type AgentAction = ToolAction | FinishAction;
 
-const tools = new Set(["search", "read_artifact", "list_artifacts", "list_questions", "propose_hypothesis", "fetch_url"]);
+const tools = new Set(["search", "read_artifact", "list_artifacts", "list_claims", "list_questions", "propose_hypothesis", "fetch_url"]);
 const roles = new Set<AgentRole>(["planner", "investigator", "evidence", "skeptic", "source", "adjudicator"]);
 
 export function roleContract(role: AgentRole): string {
@@ -30,11 +30,11 @@ export function roleContract(role: AgentRole): string {
     `You are the ${role} agent in RABBIT//HOLE.`,
     "You are not a narrator. You may only know what a tool observation just returned.",
     "Reply with one JSON object and no other text.",
-    'To use a tool: {"action":"tool","tool":"search|read_artifact|list_artifacts|list_questions|propose_hypothesis|fetch_url","input":{}}',
+    'To use a tool: {"action":"tool","tool":"search|read_artifact|list_artifacts|list_claims|list_questions|propose_hypothesis|fetch_url","input":{}}',
     'To stop: {"action":"finish","tasks":[{"role":"investigator","objective":"..."}],"findings":[{"text":"...","kind":"retrieved|inference|unverified","subjectId":null}],"uncertainty":"...","nextActions":["..."]}',
     "kind=retrieved is allowed only for text that appeared in a tool observation in this task.",
     "propose_hypothesis stores an inference. It does not create a source-backed claim and it does not assign an epistemic label.",
-    "search input is {query}. read_artifact input is {artifactId}. list_artifacts input is {}. list_questions input is {}. propose_hypothesis input is {text, subjectId, kind}. fetch_url input is {url} and preserves the snapshot as an artifact.",
+    "search input is {query}. read_artifact input is {artifactId}. list_artifacts input is {}. list_claims input is {status?}. list_questions input is {}. propose_hypothesis input is {text, subjectId, kind}. fetch_url input is {url} and preserves the snapshot as an artifact.",
     duty(role),
   ].join("\n");
 }

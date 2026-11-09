@@ -205,6 +205,17 @@ export const api = {
     return response.json() as Promise<{ traces: AgentTrace[]; dossier: Dossier }>;
   },
 
+  async scheduleFrontier(id: string, intervalHours = 24): Promise<Dossier> {
+    const response = await fetch(`/api/investigations/${id}/frontier/schedule`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ intervalHours }),
+    });
+    if (!response.ok) return fail(response);
+    const body = (await response.json()) as { dossier: Dossier };
+    return body.dossier;
+  },
+
   async frontier(id: string): Promise<{ traces: AgentTrace[]; dossier: Dossier; targets: string[] }> {
     const response = await fetch(`/api/investigations/${id}/frontier`, {
       method: "POST",

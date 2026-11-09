@@ -9,6 +9,7 @@ import type {
   GraphEdge,
   GraphNode,
   AgentCampaign,
+  FrontierSchedule,
   GlobalSearchHit,
   Hypothesis,
   IdentityCandidate,
@@ -33,6 +34,7 @@ type Fold = {
   operations: Operation[];
   hypotheses: Hypothesis[];
   watches: WatchTarget[];
+  frontierSchedule: FrontierSchedule | null;
   campaigns: AgentCampaign[];
   contradictions: { id: string; investigationId: string; claimId: string; otherClaimId: string }[];
   hidden: Set<string>;
@@ -56,6 +58,7 @@ export function project(events: StoredEvent[], asOf?: AsOf): Fold {
     operations: [],
     hypotheses: [],
     watches: [],
+    frontierSchedule: null,
     campaigns: [],
     contradictions: [],
     hidden: new Set(),
@@ -164,6 +167,7 @@ export function dossierFrom(events: StoredEvent[], investigationId: string, asOf
     operations,
     hypotheses: fold.hypotheses.filter((item) => item.investigationId === investigationId),
     watches: fold.watches.filter((item) => item.investigationId === investigationId),
+    frontierSchedule: fold.frontierSchedule?.investigationId === investigationId ? fold.frontierSchedule : null,
     agentCampaigns: fold.campaigns.filter((item) => item.investigationId === investigationId),
     identityCandidates,
     identityMerges: activeMerges.map((merge) => ({ id: merge.id, label: merge.label, entityIds: merge.entityIds })),
@@ -402,6 +406,15 @@ function apply(fold: Fold, event: StoredEvent): void {
         label: stringField(payload, "label") || stringField(payload, "subjectId"),
         recordedAt: event.recordedAt,
       });
+      return;
+    }
+    case "investigation.frontier_scheduled": {
+      fold.frontierSchedule = {
+        investigationId: stringField(payload, "investigationId"),
+        intervalHours: numberField(payload, "intervalHours") || 24,
+        nextDueAt: stringField(payload, "nextDueAt"),
+        recordedAt: event.recordedAt,
+      };
       return;
     }
     case "identity.split": {

@@ -14,6 +14,7 @@ export type EventType =
   | "hypothesis.proposed"
   | "hypothesis.refined"
   | "investigation.watch_added"
+  | "investigation.frontier_scheduled"
   | "agent.campaign.recorded";
 
 export type StoredEvent = {
@@ -163,6 +164,13 @@ export type WatchTarget = {
   recordedAt: string;
 };
 
+export type FrontierSchedule = {
+  investigationId: string;
+  intervalHours: number;
+  nextDueAt: string;
+  recordedAt: string;
+};
+
 export type GlobalSearchHit = SearchHit & {
   investigationId: string;
   investigationTitle: string;
@@ -202,6 +210,7 @@ export type Dossier = {
   operations: Operation[];
   hypotheses: Hypothesis[];
   watches: WatchTarget[];
+  frontierSchedule: FrontierSchedule | null;
   agentCampaigns: AgentCampaign[];
   identityCandidates: IdentityCandidate[];
   identityMerges: IdentityMerge[];

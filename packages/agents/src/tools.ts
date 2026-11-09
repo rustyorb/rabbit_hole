@@ -42,6 +42,16 @@ export async function executeTool(
       const text = artifact.text ?? "No text extracted. The bytes are preserved.";
       return `Artifact ${artifact.id} title=${artifact.title} sha256=${artifact.sha256}\n${text.slice(0, 4000)}`;
     }
+    case "list_claims": {
+      const dossier = store.readInvestigation(investigationId);
+      if (!dossier) return "Investigation not found.";
+      const status = stringInput(action.input, "status");
+      const claims = dossier.claims.filter((claim) => !status || claim.epistemic.status === status);
+      if (claims.length === 0) return status ? `No claims with status ${status}.` : "No claims in this investigation.";
+      return claims
+        .map((claim) => `${claim.id} ${claim.epistemic.status} ${claim.text.replace(/\s+/g, " ").slice(0, 160)}`)
+        .join("\n");
+    }
     case "list_questions": {
       const dossier = store.readInvestigation(investigationId);
       if (!dossier) return "Investigation not found.";
