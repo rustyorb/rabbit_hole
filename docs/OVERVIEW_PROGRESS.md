@@ -6,7 +6,7 @@ Scored against `rabbithole_project_overview.md`. Update when capabilities land.
 |------|--------|---------------|-------|
 | DROP multimodal ingest | 10 | 28 | text/file/pdf/url + URL batch |
 | BURROW autonomous depth | 12 | 40 | verified live on Ollama: planner tasks, grounded tool calls, hypotheses on ledger, forced finish turn |
-| WEAVE graph | 8 | 38 | path highlight |
+| WEAVE graph | 8 | 62 | path highlight, component clustering, hubs/bridges/isolated, recordedAt snapshots, `/graph/diff` temporal difference + relabel list |
 | TRIBUNAL | 8 | 62 | verified live: parallel lanes, adjudicator contradictions recorded on ledger, numeric-conflict rule |
 | ECHO cross-memory | 8 | 55 | global search API + UI |
 | FRONTIER monitoring | 8 | 22 | watches + revisit |
@@ -15,7 +15,7 @@ Scored against `rabbithole_project_overview.md`. Update when capabilities land.
 | Provenance / ledger | 12 | 85 | +budget_raised event, contradiction author, derived numeric conflicts |
 | Semantic / hybrid search | 10 | 40 | token-AND exact mode, any-token semantic mode |
 
-**Weighted total:** ~**49.6 → 56%** (gate **85%**).
+**Weighted total:** ~**49.6 → 58%** (gate **85%**).
 
 **Rule:** no “done” below **85%** weighted total. Update this table when slices land.
 

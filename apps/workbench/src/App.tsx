@@ -17,6 +17,7 @@ export function App() {
   const [asOf, setAsOf] = useState<AsOf>(emptyAsOf);
   const [status, setStatus] = useState("Ledger ready.");
   const [command, setCommand] = useState("");
+  const [graphSince, setGraphSince] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [draftTitle, setDraftTitle] = useState("");
   const [draftUrl, setDraftUrl] = useState("");
@@ -140,6 +141,16 @@ export function App() {
       setCommand("status:contested");
       return;
     }
+    const changed = /^changed(?:\s+(\d+)\s*([dhm]))?$/.exec(lower);
+    if (changed) {
+      const amount = Number(changed[1] ?? "30");
+      const unit = changed[2] ?? "d";
+      const ms = amount * (unit === "d" ? 86_400_000 : unit === "h" ? 3_600_000 : 60_000);
+      setGraphSince(new Date(Date.now() - ms).toISOString());
+      setView("graph");
+      setStatus(`Showing what changed in the graph during the last ${amount}${unit}.`);
+      return;
+    }
     if (lower === "questions") {
       setView("dossier");
       setStatus("Open questions are claims still contested, contradicted, hypothetical, or unmerged.");
@@ -221,7 +232,7 @@ export function App() {
           <input
             id="command"
             value={command}
-            placeholder="graph, trace, burrow <phrase>, frontier, agents, secondary, new <title>"
+            placeholder="graph, changed 30d, trace, burrow <phrase>, frontier, agents, secondary, new <title>"
             onChange={(event) => setCommand(event.target.value)}
           />
         </form>
@@ -459,6 +470,7 @@ export function App() {
           <GraphView
             dossier={dossier}
             asOf={asOf}
+            since={graphSince}
             selection={selection}
             onSelect={(next) => {
               setSelection(next);
@@ -951,18 +963,20 @@ function SourceText({ text, claim }: { text: string; claim: Claim | undefined })
 function GraphView({
   dossier,
   asOf,
+  since: initialSince,
   selection,
   onSelect,
 }: {
   dossier: Dossier;
   asOf: AsOf;
+  since: string | null;
   selection: Selection | null;
   onSelect: (selection: Selection) => void;
 }) {
   const [kinds, setKinds] = useState({ artifact: true, claim: true, entity: true });
   const [pathAnchor, setPathAnchor] = useState<string | null>(null);
   const [pathNodes, setPathNodes] = useState<string[] | null>(null);
-  const [since, setSince] = useState("");
+  const [since, setSince] = useState(initialSince ? toLocalInput(initialSince) : "");
   const [diff, setDiff] = useState<GraphDiff | null>(null);
   const [diffNote, setDiffNote] = useState("");
   const analytics = dossier.graph.analytics;
@@ -978,9 +992,15 @@ function GraphView({
   const addedEdgeIds = new Set(diff?.addedEdges.map((edge) => edge.id) ?? []);
 
   useEffect(() => {
+    if (initialSince) {
+      setSince(toLocalInput(initialSince));
+      loadDiff(initialSince);
+      return;
+    }
     setDiff(null);
     setDiffNote("");
-  }, [dossier.investigation.id]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dossier.investigation.id, initialSince, dossier.eventCount]);
 
   function loadDiff(from: string) {
     if (!from) {
@@ -1263,6 +1283,12 @@ function edgePath(
   const x2 = to.x;
   const mid = (x1 + x2) / 2;
   return `M ${x1} ${y1} C ${mid} ${y1}, ${mid} ${y2}, ${x2} ${y2}`;
+}
+
+function toLocalInput(iso: string): string {
+  const date = new Date(iso);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 function clip(text: string, max: number): string {
