@@ -1,6 +1,7 @@
 export { modelConfigHelp, modelFromEnv, modelFromEnvAsync, scriptedModel } from "./model.js";
 export type { LanguageModel } from "./model.js";
-export { investigate } from "./burrow.js";
+export { investigate, detectConvergence } from "./burrow.js";
+export type { BurrowResult, Convergence } from "./burrow.js";
 export { conveneTribunal } from "./tribunal.js";
 export { revisitOpenQuestions } from "./frontier.js";
 export type { FrontierRun } from "./frontier.js";

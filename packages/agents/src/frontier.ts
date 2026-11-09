@@ -36,6 +36,7 @@ export async function revisitOpenQuestions(input: {
   cooldownHours?: number | undefined;
   /** "frontier" for scheduled runs, "analyst" when a person pressed the button. */
   actor?: string | undefined;
+  signal?: AbortSignal | undefined;
 }): Promise<FrontierRun> {
   const dossier = input.store.readInvestigation(input.investigationId);
   if (!dossier) throw new Error("Investigation not found.");
@@ -148,6 +149,10 @@ export async function revisitOpenQuestions(input: {
       continue;
     }
     if (spentTurns >= budgetTurns) break;
+    if (input.signal?.aborted) {
+      run.skipped.push({ subjectId: item.subjectId, reason: "pass terminated" });
+      continue;
+    }
     run.targets.push(item.subjectId);
     const burrow = await investigate({
       store: input.store,
@@ -159,6 +164,7 @@ export async function revisitOpenQuestions(input: {
       maxTurns: Math.max(3, budgetTurns - spentTurns),
       maxToolCalls: input.maxToolCalls ?? 8,
       toolOptions: input.toolOptions,
+      signal: input.signal,
     });
     run.traces.push(...burrow.traces);
     spentTurns += burrow.traces.reduce((sum, trace) => sum + trace.turns, 0);

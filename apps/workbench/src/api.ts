@@ -23,6 +23,26 @@ export type FrontierResult = {
   dossier: Dossier;
 };
 
+export type Convergence = { label: string; subjectId: string | null; branches: string[]; hypothesisId: string | null };
+
+export type BurrowResult = {
+  campaignId: string;
+  terminated: boolean;
+  traces: AgentTrace[];
+  convergences: Convergence[];
+  dossier: Dossier;
+};
+
+export type ActiveCampaign = {
+  id: string;
+  investigationId: string;
+  kind: "burrow" | "tribunal" | "frontier";
+  subjectId: string;
+  startedAt: string;
+  steps: number;
+  stopping: boolean;
+};
+
 async function fail(response: Response): Promise<never> {
   const body = (await response.json().catch(() => null)) as { message?: string } | null;
   throw new Error(body?.message ?? `Request failed (${response.status}).`);
@@ -224,14 +244,26 @@ export const api = {
     return response.json() as Promise<{ ok: boolean; model: string | null; reachable: boolean; detail: string }>;
   },
 
-  async burrow(id: string, subjectId: string): Promise<{ traces: AgentTrace[]; dossier: Dossier }> {
+  async burrow(id: string, subjectId: string): Promise<BurrowResult> {
     const response = await fetch(`/api/investigations/${id}/burrow`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ subjectId, depth: 2, maxTurns: 10, maxToolCalls: 8 }),
     });
     if (!response.ok) return fail(response);
-    return response.json() as Promise<{ traces: AgentTrace[]; dossier: Dossier }>;
+    return response.json() as Promise<BurrowResult>;
+  },
+
+  async activeCampaigns(investigationId?: string): Promise<ActiveCampaign[]> {
+    const response = await fetch(`/api/campaigns/active${investigationId ? `?investigationId=${investigationId}` : ""}`);
+    if (!response.ok) return fail(response);
+    return response.json() as Promise<ActiveCampaign[]>;
+  },
+
+  async stopCampaign(id: string): Promise<ActiveCampaign> {
+    const response = await fetch(`/api/campaigns/${id}/stop`, { method: "POST" });
+    if (!response.ok) return fail(response);
+    return response.json() as Promise<ActiveCampaign>;
   },
 
   async scheduleFrontier(id: string, intervalHours = 24): Promise<Dossier> {

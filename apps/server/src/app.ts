@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import {
@@ -12,11 +13,54 @@ import {
 import { StoreError, diffDossiers, type AsOf, type EvidenceStore } from "@rabbit-hole/evidence";
 import { extractCode, extractPdfText, extractTabular, extractText, fetchRemotePage, isCodeFilename, type Extraction } from "@rabbit-hole/ingest";
 
+type ActiveCampaign = {
+  id: string;
+  investigationId: string;
+  kind: "burrow" | "tribunal" | "frontier";
+  subjectId: string;
+  startedAt: string;
+  controller: AbortController;
+};
+
 export function createApp(store: EvidenceStore, options?: { model?: LanguageModel | null; toolOptions?: ToolOptions }): Hono {
   const model = options?.model ?? null;
   const toolOptions = options?.toolOptions;
   const app = new Hono();
   app.use("/api/*", cors());
+
+  // In-flight agent campaigns. The ledger holds the durable record; this map only exists so a
+  // person can terminate a run that is still spending budget.
+  const active = new Map<string, ActiveCampaign>();
+  const startCampaign = (investigationId: string, kind: ActiveCampaign["kind"], subjectId: string): ActiveCampaign => {
+    const campaign: ActiveCampaign = { id: randomUUID(), investigationId, kind, subjectId, startedAt: new Date().toISOString(), controller: new AbortController() };
+    active.set(campaign.id, campaign);
+    return campaign;
+  };
+  const describe = (campaign: ActiveCampaign) => {
+    const dossier = store.readInvestigation(campaign.investigationId);
+    const steps = dossier?.operations.filter((op) => op.kind.startsWith("agent.") && op.recordedAt >= campaign.startedAt).length ?? 0;
+    return {
+      id: campaign.id,
+      investigationId: campaign.investigationId,
+      kind: campaign.kind,
+      subjectId: campaign.subjectId,
+      startedAt: campaign.startedAt,
+      steps,
+      stopping: campaign.controller.signal.aborted,
+    };
+  };
+
+  app.get("/api/campaigns/active", (c) => {
+    const investigationId = c.req.query("investigationId");
+    return c.json([...active.values()].filter((item) => !investigationId || item.investigationId === investigationId).map(describe));
+  });
+
+  app.post("/api/campaigns/:id/stop", (c) => {
+    const campaign = active.get(c.req.param("id"));
+    if (!campaign) return c.json({ error: "not_found", message: "No such campaign is running." }, 404);
+    campaign.controller.abort("the analyst");
+    return c.json(describe(campaign));
+  });
 
   app.onError((error, c) => {
     if (error instanceof StoreError) {
@@ -161,6 +205,7 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
     if (!model) return c.json({ error: "model_unavailable", message: modelHelp() }, 503);
     const body = await readJson(c.req.raw);
     const subjectId = typeof body["subjectId"] === "string" ? body["subjectId"] : "";
+    const campaign = startCampaign(c.req.param("id"), "burrow", subjectId);
     try {
       const result = await investigate({
         store,
@@ -171,6 +216,7 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
         maxTurns: numberBody(body, "maxTurns") ?? 10,
         maxToolCalls: numberBody(body, "maxToolCalls") ?? 8,
         toolOptions,
+        signal: campaign.controller.signal,
       });
       store.recordAgentCampaign({
         investigationId: c.req.param("id"),
@@ -178,10 +224,18 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
         subjectId,
         traces: result.traces as unknown as Record<string, unknown>[],
       });
-      return c.json({ traces: result.traces, dossier: store.readInvestigation(c.req.param("id")) });
+      return c.json({
+        campaignId: campaign.id,
+        terminated: campaign.controller.signal.aborted,
+        traces: result.traces,
+        convergences: result.convergences,
+        dossier: store.readInvestigation(c.req.param("id")),
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Investigation failed.";
       return c.json({ error: "bad_request", message }, 400);
+    } finally {
+      active.delete(campaign.id);
     }
   });
 
@@ -189,6 +243,7 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
     if (!model) return c.json({ error: "model_unavailable", message: modelHelp() }, 503);
     const body = await readJson(c.req.raw);
     const claimId = typeof body["claimId"] === "string" ? body["claimId"] : "";
+    const campaign = startCampaign(c.req.param("id"), "tribunal", claimId);
     try {
       const result = await conveneTribunal({
         store,
@@ -198,6 +253,7 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
         maxTurns: numberBody(body, "maxTurns") ?? 12,
         maxToolCalls: numberBody(body, "maxToolCalls") ?? 9,
         toolOptions,
+        signal: campaign.controller.signal,
       });
       store.recordAgentCampaign({
         investigationId: c.req.param("id"),
@@ -206,6 +262,8 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
         traces: result.traces as unknown as Record<string, unknown>[],
       });
       return c.json({
+        campaignId: campaign.id,
+        terminated: campaign.controller.signal.aborted,
         traces: result.traces,
         recordedContradictions: result.recordedContradictions,
         dossier: store.readInvestigation(c.req.param("id")),
@@ -213,6 +271,8 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
     } catch (error) {
       const message = error instanceof Error ? error.message : "Tribunal failed.";
       return c.json({ error: "bad_request", message }, 400);
+    } finally {
+      active.delete(campaign.id);
     }
   });
 
@@ -243,17 +303,21 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
 
   app.post("/api/investigations/:id/frontier", async (c) => {
     const body = await readJson(c.req.raw);
+    const campaign = startCampaign(c.req.param("id"), "frontier", "frontier");
     try {
       const result = await runFrontierPass(store, model, toolOptions, c.req.param("id"), {
         limit: numberBody(body, "limit") ?? 3,
         maxTurns: numberBody(body, "maxTurns") ?? 14,
         maxToolCalls: numberBody(body, "maxToolCalls") ?? 10,
         actor: "analyst",
+        signal: campaign.controller.signal,
       });
-      return c.json({ ...result, dossier: store.readInvestigation(c.req.param("id")) });
+      return c.json({ ...result, campaignId: campaign.id, terminated: campaign.controller.signal.aborted, dossier: store.readInvestigation(c.req.param("id")) });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Frontier revisit failed.";
       return c.json({ error: "bad_request", message }, 400);
+    } finally {
+      active.delete(campaign.id);
     }
   });
 
@@ -403,7 +467,7 @@ export async function runFrontierPass(
   model: LanguageModel | null,
   toolOptions: ToolOptions | undefined,
   investigationId: string,
-  options: { limit: number; maxTurns: number; maxToolCalls: number; actor: string },
+  options: { limit: number; maxTurns: number; maxToolCalls: number; actor: string; signal?: AbortSignal | undefined },
 ): Promise<FrontierRun> {
   const result = await revisitOpenQuestions({
     store,
@@ -414,6 +478,7 @@ export async function runFrontierPass(
     maxToolCalls: options.maxToolCalls,
     toolOptions,
     actor: options.actor,
+    signal: options.signal,
   });
   const subjects = result.targets.length > 0 ? result.targets : ["none"];
   for (const subjectId of subjects) {

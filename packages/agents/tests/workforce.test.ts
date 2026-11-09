@@ -184,6 +184,85 @@ describe("agent workforce", () => {
     expect(investigator?.uncertainty).toContain("forced final turn");
   });
 
+  test("two branches that name the same entity converge, and the convergence is a recorded finding", async () => {
+    const { store, investigationId, claimId } = seed();
+    const text = "Harbor Station logged the relay on 12 March 1978.";
+    store.ingestDocument({
+      investigationId,
+      title: "Harbor log",
+      mediaType: "text/plain",
+      filename: null,
+      bytes: Buffer.from(text),
+      text,
+      validFrom: null,
+      extraction: {
+        claims: [{ text, start: 0, end: text.length }],
+        entities: [{ text: "Harbor Station", start: 0, end: 14, kind: "name" }],
+        mentions: [{ claimIndex: 0, entityIndex: 0 }],
+      },
+    });
+    const finish = (text: string) => JSON.stringify({ action: "finish", tasks: [], findings: [{ text, kind: "inference", subjectId: null }], uncertainty: "", nextActions: [] });
+    const queues: Record<string, string[]> = {
+      planner: [
+        JSON.stringify({
+          action: "finish",
+          tasks: [
+            { role: "investigator", objective: "Trace the shipment." },
+            { role: "source", objective: "Find the receiving log." },
+          ],
+          findings: [],
+          uncertainty: "",
+          nextActions: [],
+        }),
+      ],
+      investigator: [finish("The shipment ended at Harbor Station per the memo.")],
+      source: [finish("The receiving log is the Harbor Station book.")],
+    };
+    const model = {
+      id: "role-scripted",
+      async complete(input: { system: string }) {
+        const role = /You are the (\w+) agent/.exec(input.system)?.[1] ?? "";
+        const next = queues[role]?.shift();
+        if (!next) throw new Error(`No scripted reply left for ${role}.`);
+        return next;
+      },
+    };
+    const result = await investigate({ store, model, investigationId, subjectId: claimId, depth: 1, maxTurns: 8, maxToolCalls: 4 });
+    expect(result.convergences).toHaveLength(1);
+    expect(result.convergences[0]).toMatchObject({ label: "Harbor Station", branches: ["Trace the shipment.", "Find the receiving log."] });
+    expect(result.convergences[0]?.hypothesisId).toBeTruthy();
+    const dossier = store.readInvestigation(investigationId)!;
+    const recorded = dossier.hypotheses.find((item) => item.author === "burrow" && item.kind === "finding");
+    expect(recorded?.text).toContain('Branches converge on "Harbor Station"');
+    expect(recorded?.subjectId).toBe(dossier.entities[0]?.id);
+  });
+
+  test("an aborted signal stops every lane before its next model call and the ledger says why", async () => {
+    const { store, investigationId, claimId } = seed();
+    const controller = new AbortController();
+    const tool = JSON.stringify({ action: "tool", tool: "search", input: { query: "Kite-4" } });
+    let calls = 0;
+    const model = {
+      id: "abortable",
+      async complete() {
+        calls += 1;
+        if (calls === 1) return JSON.stringify({ action: "finish", tasks: [{ role: "investigator", objective: "Keep searching." }], findings: [], uncertainty: "", nextActions: [] });
+        if (calls === 2) {
+          controller.abort("the analyst");
+          return tool;
+        }
+        return tool;
+      },
+    };
+    const { traces } = await investigate({ store, model, investigationId, subjectId: claimId, depth: 1, maxTurns: 10, maxToolCalls: 8, signal: controller.signal });
+    const investigator = traces.find((trace) => trace.role === "investigator");
+    expect(investigator?.status).toBe("stopped");
+    expect(investigator?.uncertainty).toContain("Terminated by the analyst");
+    expect(calls).toBe(2);
+    const dossier = store.readInvestigation(investigationId)!;
+    expect(dossier.operations.some((op) => op.kind === "agent.stop" && op.summary.includes("Terminated"))).toBe(true);
+  });
+
   test("the planner's tasks are the ones that run", async () => {
     const { store, investigationId, claimId } = seed();
     const model = scriptedModel([

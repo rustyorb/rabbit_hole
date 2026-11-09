@@ -9,6 +9,8 @@ export type BudgetMeter = {
   toolCalls: number;
   maxTurns: number;
   maxToolCalls: number;
+  /** When aborted, the agent stops before its next model call and records why. */
+  signal?: AbortSignal | undefined;
 };
 
 export type AgentTrace = {
@@ -64,6 +66,12 @@ export async function runAgent(input: {
   }
 
   while (trace.turns < input.budget.maxTurns && input.budget.turns < input.budget.maxTurns) {
+    if (input.budget.signal?.aborted) {
+      trace.status = "stopped";
+      trace.uncertainty = `Terminated by ${typeof input.budget.signal.reason === "string" ? input.budget.signal.reason : "the analyst"} before turn ${trace.turns + 1}. Observations so far stay on the ledger.`;
+      safeRecord(input, taskId, "agent.stop", trace.uncertainty);
+      return trace;
+    }
     trace.turns += 1;
     input.budget.turns += 1;
     let raw = "";
@@ -118,7 +126,7 @@ export async function runAgent(input: {
 
   // Graceful stop: the lane is spent, but the agent did gather observations. One forced finish
   // turn lets it report them instead of discarding the work. It cannot call tools here.
-  if (retrievedText.trim()) {
+  if (retrievedText.trim() && !input.budget.signal?.aborted) {
     messages.push({
       role: "user",
       content: "Your turn budget is spent. Do not call a tool. Reply now with one finish JSON object summarizing what the tool observations showed, what you infer, and what is still open.",

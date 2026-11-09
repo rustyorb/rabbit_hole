@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api } from "./api";
+import { api, type ActiveCampaign, type BurrowResult } from "./api";
 import { samples } from "./samples";
 import { edgesOnPath, shortestPath } from "./graph-path";
 import { buildMapPoints, projectToCanvas } from "./map";
@@ -501,7 +501,7 @@ export function App() {
                 .burrow(dossier.investigation.id, subjectId)
                 .then((result) => {
                   setDossier(result.dossier);
-                  setStatus(`Burrow finished. ${result.traces.map((trace) => `${trace.role}:${trace.status}`).join(", ")}`);
+                  setStatus(burrowSummary(result));
                 })
                 .catch((error: unknown) => setStatus(message(error)));
             }}
@@ -587,8 +587,7 @@ export function App() {
                 .burrow(dossier.investigation.id, subjectId)
                 .then((result) => {
                   setDossier(result.dossier);
-                  const roles = result.traces.map((trace) => `${trace.role}:${trace.status}`).join(", ");
-                  setStatus(`Burrow finished. ${roles}`);
+                  setStatus(burrowSummary(result));
                 })
                 .catch((error: unknown) => setStatus(message(error)));
             }}
@@ -1336,6 +1335,14 @@ function edgePath(
   return `M ${x1} ${y1} C ${mid} ${y1}, ${mid} ${y2}, ${x2} ${y2}`;
 }
 
+function burrowSummary(result: BurrowResult): string {
+  const roles = result.traces.map((trace) => `${trace.role}:${trace.status}`).join(", ");
+  const converged = result.convergences.length
+    ? ` Branches converged on ${result.convergences.map((item) => `"${item.label}"`).join(", ")}.`
+    : "";
+  return `${result.terminated ? "Burrow terminated." : "Burrow finished."} ${roles}.${converged}`;
+}
+
 function toLocalInput(iso: string): string {
   const date = new Date(iso);
   const pad = (value: number) => String(value).padStart(2, "0");
@@ -1534,6 +1541,29 @@ function AgentsView({
   const ledgerUsed = dossier.operations.length;
   const cap = dossier.investigation.toolCallLimit;
   const nearCap = ledgerUsed >= cap * 0.8;
+  const [activeCampaigns, setActiveCampaigns] = useState<ActiveCampaign[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    const poll = () => {
+      api
+        .activeCampaigns(dossier.investigation.id)
+        .then((items) => {
+          if (!cancelled) setActiveCampaigns(items);
+        })
+        .catch(() => undefined);
+    };
+    poll();
+    const timer = setInterval(poll, 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [dossier.investigation.id, dossier.eventCount]);
+  const subjectLabel = (subjectId: string) =>
+    dossier.claims.find((item) => item.id === subjectId)?.text ??
+    dossier.entities.find((item) => item.id === subjectId)?.name ??
+    dossier.artifacts.find((item) => item.id === subjectId)?.title ??
+    subjectId;
   return (
     <article className="dossier">
       <header>
@@ -1550,6 +1580,35 @@ function AgentsView({
         <button type="button" onClick={() => onRaiseBudget(cap * 2)}>
           Raise cap to {cap * 2}
         </button>
+      </section>
+      <section>
+        <h2>Active campaigns</h2>
+        {activeCampaigns.length === 0 && <p className="muted">No agent is running right now.</p>}
+        <ul className="campaigns">
+          {activeCampaigns.map((campaign) => (
+            <li key={campaign.id}>
+              <span className={`badge ${campaign.stopping ? "pending" : "auto"}`}>{campaign.stopping ? "stopping" : "running"}</span>
+              <span className="kind">{campaign.kind}</span>
+              <span>{clip(subjectLabel(campaign.subjectId), 80)}</span>
+              <span className="muted small">
+                {campaign.steps} step{campaign.steps === 1 ? "" : "s"} since {campaign.startedAt.slice(11, 19)}
+              </span>
+              {!campaign.stopping && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    api
+                      .stopCampaign(campaign.id)
+                      .then((next) => setActiveCampaigns((current) => current.map((item) => (item.id === next.id ? next : item))))
+                      .catch(() => undefined);
+                  }}
+                >
+                  Terminate
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
       </section>
       <section>
         <h2>Frontier</h2>
