@@ -101,6 +101,22 @@ export function App() {
     if (lower === "search" || lower === "s") return setView("search");
     if (lower.startsWith("new ")) return createInvestigation(trimmed.slice(4));
     if (lower === "new") return createInvestigation("Untitled investigation");
+    if (lower === "export" && currentId) {
+      const archive = await api.exportArchive(currentId);
+      download(`rabbit-hole-${currentId}.json`, JSON.stringify(archive, null, 2));
+      setStatus("Exported the investigation. The file is the event log plus the current dossier.");
+      return;
+    }
+    if (lower === "contested") {
+      setView("search");
+      setCommand("status:contested");
+      return;
+    }
+    if (lower === "questions") {
+      setView("dossier");
+      setStatus("Open questions are claims still contested, contradicted, hypothetical, or unmerged.");
+      return;
+    }
     if (lower.startsWith("rename ") && currentId) {
       const title = trimmed.slice(7).trim();
       const updated = await api.retitle(currentId, title);
@@ -320,6 +336,16 @@ export function App() {
             dossier={dossier}
             selection={selection}
             onSelect={setSelection}
+            onTombstone={(targetId, targetKind) => {
+              api
+                .tombstone(dossier.investigation.id, targetId, targetKind)
+                .then((next) => {
+                  setDossier(next);
+                  setSelection(null);
+                  setStatus("Tombstoned. The record leaves the current view and stays in the log.");
+                })
+                .catch((error: unknown) => setStatus(message(error)));
+            }}
             onContradict={(claimId, otherClaimId) => {
               api
                 .contradict(dossier.investigation.id, claimId, otherClaimId)
@@ -334,35 +360,100 @@ export function App() {
           <SearchView
             investigationId={dossier.investigation.id}
             asOf={asOf}
-            initialQuery={command}
+            initialQuery={command.startsWith("status:") ? "" : command}
+            initialStatus={command.startsWith("status:") ? command.slice("status:".length) : ""}
             onSelect={(next) => {
               setSelection(next);
               setView("inspector");
             }}
           />
         ) : (
-          <DossierView dossier={dossier} onSelect={(next) => {
-            setSelection(next);
-            setView("inspector");
-          }} />
+          <DossierView
+            dossier={dossier}
+            onSelect={(next) => {
+              setSelection(next);
+              setView("inspector");
+            }}
+            onExport={() => {
+              api
+                .exportArchive(dossier.investigation.id)
+                .then((archive) => {
+                  download(`rabbit-hole-${dossier.investigation.id}.json`, JSON.stringify(archive, null, 2));
+                  setStatus("Exported the investigation.");
+                })
+                .catch((error: unknown) => setStatus(message(error)));
+            }}
+            onMerge={(entityIds, label) => {
+              api
+                .merge(dossier.investigation.id, entityIds, label)
+                .then((next) => {
+                  setDossier(next);
+                  setStatus(`Merged ${label}. Both entities remain in the log.`);
+                })
+                .catch((error: unknown) => setStatus(message(error)));
+            }}
+            onSplit={(mergeId) => {
+              api
+                .split(dossier.investigation.id, mergeId)
+                .then((next) => {
+                  setDossier(next);
+                  setStatus("Split the merge. The identities are candidates again.");
+                })
+                .catch((error: unknown) => setStatus(message(error)));
+            }}
+          />
         )}
       </main>
 
       <footer>
         <span>{status}</span>
-        <span>{dossier ? `${dossier.eventCount} events in view · append-only` : "append-only ledger"}</span>
+        <span>
+          {dossier
+            ? `${dossier.operations.length}/${dossier.investigation.toolCallLimit} tool calls · ${dossier.eventCount} events · append-only`
+            : "append-only ledger"}
+        </span>
       </footer>
     </div>
   );
 }
 
-function DossierView({ dossier, onSelect }: { dossier: Dossier; onSelect: (selection: Selection) => void }) {
+function DossierView({
+  dossier,
+  onSelect,
+  onExport,
+  onMerge,
+  onSplit,
+}: {
+  dossier: Dossier;
+  onSelect: (selection: Selection) => void;
+  onExport: () => void;
+  onMerge: (entityIds: string[], label: string) => void;
+  onSplit: (mergeId: string) => void;
+}) {
   return (
     <article className="dossier">
       <header>
         <p className="kicker">Dossier</p>
         <h1>{dossier.investigation.title}</h1>
+        <button type="button" onClick={onExport}>
+          Export archive
+        </button>
+        <p className="muted">{dossier.citation.statement}</p>
       </header>
+      <section>
+        <h2>Open questions</h2>
+        {dossier.openQuestions.length === 0 && <p className="muted">Nothing unresolved in the current view.</p>}
+        <ul>
+          {dossier.openQuestions.map((question) => (
+            <li key={question.id}>
+              <button type="button" onClick={() => onSelect({ kind: question.kind === "identity" ? "entity" : "claim", id: question.subjectId })}>
+                <span className={`badge ${question.kind}`}>{question.kind}</span>
+                <span>{question.text}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
       <section>
         <h2>Fragments</h2>
         {dossier.artifacts.length === 0 && <p className="muted">Nothing filed.</p>}
@@ -402,6 +493,25 @@ function DossierView({ dossier, onSelect }: { dossier: Dossier; onSelect: (selec
                 <span>
                   {candidate.entityIds.length} entities across {candidate.artifactIds.length} fragments. Not merged.
                 </span>
+                <button type="button" onClick={() => onMerge(candidate.entityIds, candidate.label)}>
+                  Record merge
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {dossier.identityMerges.length > 0 && (
+        <section>
+          <h2>Recorded merges</h2>
+          <ul>
+            {dossier.identityMerges.map((merge) => (
+              <li key={merge.id}>
+                <strong>{merge.label}</strong>
+                <span>{merge.entityIds.length} entities. The merge is an event, not a deletion.</span>
+                <button type="button" onClick={() => onSplit(merge.id)}>
+                  Split
+                </button>
               </li>
             ))}
           </ul>
@@ -429,11 +539,13 @@ function Inspector({
   selection,
   onSelect,
   onContradict,
+  onTombstone,
 }: {
   dossier: Dossier;
   selection: Selection | null;
   onSelect: (selection: Selection) => void;
   onContradict: (claimId: string, otherClaimId: string) => void;
+  onTombstone: (targetId: string, targetKind: "artifact" | "claim" | "entity") => void;
 }) {
   const selectedClaim = selection?.kind === "claim" ? dossier.claims.find((claim) => claim.id === selection.id) : undefined;
   const artifactId =
@@ -471,6 +583,11 @@ function Inspector({
             </li>
           ))}
         </ul>
+        {selection && (
+          <button type="button" onClick={() => onTombstone(selection.id, selection.kind)}>
+            Tombstone this {selection.kind}
+          </button>
+        )}
         {selectedClaim && (
           <form
             key={selectedClaim.id}
@@ -547,11 +664,27 @@ function GraphView({
   selection: Selection | null;
   onSelect: (selection: Selection) => void;
 }) {
-  const layout = useMemo(() => place(dossier.graph.nodes), [dossier.graph.nodes]);
+  const [kinds, setKinds] = useState({ artifact: true, claim: true, entity: true });
+  const nodes = dossier.graph.nodes.filter((node) => kinds[node.kind]);
+  const visible = new Set(nodes.map((node) => node.id));
+  const layout = useMemo(() => place(nodes), [nodes]);
   return (
     <div className="graph-scroll">
+      <div className="graph-filters">
+        {(["artifact", "claim", "entity"] as const).map((kind) => (
+          <label key={kind}>
+            <input
+              type="checkbox"
+              checked={kinds[kind]}
+              onChange={(event) => setKinds((current) => ({ ...current, [kind]: event.target.checked }))}
+            />
+            {kind}
+          </label>
+        ))}
+      </div>
       <svg width={layout.width} height={layout.height} role="img" aria-label="Evidence graph">
         {dossier.graph.edges.map((edge) => {
+          if (!visible.has(edge.from) || !visible.has(edge.to)) return null;
           const from = layout.positions.get(edge.from);
           const to = layout.positions.get(edge.to);
           if (!from || !to) return null;
@@ -560,11 +693,11 @@ function GraphView({
             <path
               key={edge.id}
               d={edgePath(from, to)}
-              className={edge.kind === "contradicts" ? "edge contradicts" : active ? "edge active" : "edge"}
+              className={`edge ${edge.kind === "contradicts" ? "contradicts" : edge.kind === "same_as" ? "same_as" : active ? "active" : ""}`}
             />
           );
         })}
-        {dossier.graph.nodes.map((node) => {
+        {nodes.map((node) => {
           const box = layout.positions.get(node.id);
           if (!box) return null;
           const active = selection?.id === node.id;
@@ -589,20 +722,32 @@ function SearchView({
   investigationId,
   asOf,
   initialQuery,
+  initialStatus,
   onSelect,
 }: {
   investigationId: string;
   asOf: AsOf;
   initialQuery: string;
+  initialStatus: string;
   onSelect: (selection: Selection) => void;
 }) {
   const [q, setQ] = useState(initialQuery);
+  const [statusFilter, setStatusFilter] = useState(initialStatus);
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [note, setNote] = useState("Search claims, names, and fragment text.");
 
   useEffect(() => {
     setQ(initialQuery);
-  }, [initialQuery]);
+    setStatusFilter(initialStatus);
+    if (!initialQuery && !initialStatus) return;
+    api
+      .search(investigationId, initialQuery, asOf, initialStatus ? { status: initialStatus, kind: "claim" } : undefined)
+      .then((next) => {
+        setHits(next);
+        setNote(next.length ? `${next.length} hits` : "No hits.");
+      })
+      .catch((error: unknown) => setNote(message(error)));
+  }, [initialQuery, initialStatus, investigationId, asOf]);
 
   return (
     <section className="search">
@@ -610,7 +755,7 @@ function SearchView({
         onSubmit={(event) => {
           event.preventDefault();
           api
-            .search(investigationId, q, asOf)
+            .search(investigationId, q, asOf, statusFilter ? { status: statusFilter, kind: "claim" } : undefined)
             .then((next) => {
               setHits(next);
               setNote(next.length ? `${next.length} hits` : "No hits.");
@@ -681,6 +826,16 @@ function edgePath(
 
 function clip(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
+
+function download(filename: string, contents: string) {
+  const blob = new Blob([contents], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
 }
 
 function message(error: unknown): string {

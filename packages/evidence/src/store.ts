@@ -10,6 +10,7 @@ import type {
   IngestInput,
   IngestResult,
   Investigation,
+  SearchFilter,
   SearchHit,
   StoredEvent,
   Artifact,
@@ -89,16 +90,17 @@ export class EvidenceStore {
     return this.load(asOf);
   }
 
-  openInvestigation(title: string): Investigation {
+  openInvestigation(title: string, toolCallLimit = 50): Investigation {
     const id = this.id();
     const recordedAt = this.now();
     const clean = title.trim() || "Untitled investigation";
+    const limit = Number.isFinite(toolCallLimit) && toolCallLimit > 0 ? Math.floor(toolCallLimit) : 50;
     this.tx(() => {
       this.append({
         id,
         streamId: id,
         type: "investigation.opened",
-        payload: { title: clean },
+        payload: { title: clean, toolCallLimit: limit },
         validFrom: null,
         validTo: null,
         recordedAt,
@@ -106,7 +108,7 @@ export class EvidenceStore {
         supersedes: null,
       });
     });
-    return { id, title: clean, openedAt: recordedAt };
+    return { id, title: clean, openedAt: recordedAt, toolCallLimit: limit };
   }
 
   retitle(investigationId: string, title: string): Investigation {
@@ -137,7 +139,8 @@ export class EvidenceStore {
     for (const event of events) {
       if (event.type === "investigation.opened") {
         const title = typeof event.payload["title"] === "string" ? event.payload["title"] : "Untitled investigation";
-        map.set(event.streamId, { id: event.streamId, title, openedAt: event.recordedAt });
+        const toolCallLimit = typeof event.payload["toolCallLimit"] === "number" ? event.payload["toolCallLimit"] : 50;
+        map.set(event.streamId, { id: event.streamId, title, openedAt: event.recordedAt, toolCallLimit });
       }
       if (event.type === "investigation.retitled") {
         const current = map.get(event.streamId);
@@ -150,6 +153,7 @@ export class EvidenceStore {
 
   ingestDocument(input: IngestInput): IngestResult {
     this.requireInvestigation(input.investigationId);
+    this.assertBudget(input.investigationId);
     if (input.text && input.text.length > 1_000_000) {
       throw new StoreError("too_large", "Text longer than 1,000,000 characters.");
     }
@@ -317,6 +321,7 @@ export class EvidenceStore {
   }
 
   recordContradiction(investigationId: string, claimId: string, otherClaimId: string): { operationId: string; duplicate: boolean } {
+    this.assertBudget(investigationId);
     const dossier = this.readInvestigation(investigationId);
     if (!dossier) throw new StoreError("not_found", "Investigation not found.");
     if (claimId === otherClaimId) throw new StoreError("bad_request", "A claim cannot contradict itself.");
@@ -389,6 +394,176 @@ export class EvidenceStore {
     return { operationId, duplicate: false };
   }
 
+  recordCitation(
+    investigationId: string,
+    fromArtifactId: string,
+    toArtifactId: string,
+  ): { operationId: string; duplicate: boolean } {
+    const dossier = this.readInvestigation(investigationId);
+    if (!dossier) throw new StoreError("not_found", "Investigation not found.");
+    if (fromArtifactId === toArtifactId) throw new StoreError("bad_request", "An artifact cannot cite itself.");
+    const ids = new Set(dossier.artifacts.map((artifact) => artifact.id));
+    if (!ids.has(fromArtifactId) || !ids.has(toArtifactId)) {
+      throw new StoreError("bad_request", "Both artifacts must belong to this investigation.");
+    }
+    const already = dossier.relationships.some(
+      (rel) => rel.kind === "cites" && rel.fromId === fromArtifactId && rel.toId === toArtifactId,
+    );
+    const operationId = this.id();
+    const recordedAt = this.now();
+    if (already) {
+      this.tx(() => {
+        this.appendOperation(operationId, investigationId, "citation.record", "skipped", "Citation already recorded.", fromArtifactId, recordedAt);
+      });
+      return { operationId, duplicate: true };
+    }
+    const linkId = this.id();
+    this.tx(() => {
+      this.appendOperation(operationId, investigationId, "citation.record", "completed", "Recorded a citation between artifacts.", fromArtifactId, recordedAt);
+      this.append({
+        id: linkId,
+        streamId: linkId,
+        type: "relationship.linked",
+        payload: { investigationId, fromId: fromArtifactId, toId: toArtifactId, kind: "cites" },
+        validFrom: null,
+        validTo: null,
+        recordedAt,
+        causedBy: operationId,
+        supersedes: null,
+      });
+    });
+    return { operationId, duplicate: false };
+  }
+
+  tombstone(investigationId: string, targetId: string, targetKind: "artifact" | "claim" | "entity"): { operationId: string } {
+    const dossier = this.readInvestigation(investigationId);
+    if (!dossier) throw new StoreError("not_found", "Investigation not found.");
+    const present =
+      (targetKind === "artifact" && dossier.artifacts.some((item) => item.id === targetId)) ||
+      (targetKind === "claim" && dossier.claims.some((item) => item.id === targetId)) ||
+      (targetKind === "entity" && dossier.entities.some((item) => item.id === targetId));
+    if (!present) throw new StoreError("bad_request", "That record is not in the current dossier.");
+    const operationId = this.id();
+    const tombstoneId = this.id();
+    const recordedAt = this.now();
+    this.tx(() => {
+      this.appendOperation(operationId, investigationId, "record.tombstone", "completed", `Tombstoned ${targetKind}.`, null, recordedAt);
+      this.append({
+        id: tombstoneId,
+        streamId: tombstoneId,
+        type: "record.tombstoned",
+        payload: { investigationId, targetId, targetKind },
+        validFrom: null,
+        validTo: null,
+        recordedAt,
+        causedBy: operationId,
+        supersedes: null,
+      });
+    });
+    return { operationId };
+  }
+
+  restore(investigationId: string, targetId: string): { operationId: string } {
+    const dossier = this.readInvestigation(investigationId);
+    if (!dossier) throw new StoreError("not_found", "Investigation not found.");
+    const visible =
+      dossier.artifacts.some((item) => item.id === targetId) ||
+      dossier.claims.some((item) => item.id === targetId) ||
+      dossier.entities.some((item) => item.id === targetId);
+    if (visible) throw new StoreError("bad_request", "That record is already visible.");
+    const tombstoned = this.load().some(
+      (event) =>
+        event.type === "record.tombstoned" &&
+        event.payload["investigationId"] === investigationId &&
+        event.payload["targetId"] === targetId,
+    );
+    if (!tombstoned) throw new StoreError("bad_request", "That record has no tombstone.");
+    const operationId = this.id();
+    const restoreId = this.id();
+    const recordedAt = this.now();
+    this.tx(() => {
+      this.appendOperation(operationId, investigationId, "record.restore", "completed", "Restored a tombstoned record.", null, recordedAt);
+      this.append({
+        id: restoreId,
+        streamId: restoreId,
+        type: "record.restored",
+        payload: { investigationId, targetId },
+        validFrom: null,
+        validTo: null,
+        recordedAt,
+        causedBy: operationId,
+        supersedes: null,
+      });
+    });
+    return { operationId };
+  }
+
+  mergeEntities(investigationId: string, entityIds: string[], label: string): { mergeId: string } {
+    const dossier = this.readInvestigation(investigationId);
+    if (!dossier) throw new StoreError("not_found", "Investigation not found.");
+    const unique = [...new Set(entityIds)];
+    if (unique.length < 2) throw new StoreError("bad_request", "A merge needs two entities.");
+    const known = new Set(dossier.entities.map((entity) => entity.id));
+    if (unique.some((id) => !known.has(id))) throw new StoreError("bad_request", "Every entity must belong to this investigation.");
+    const mergeId = this.id();
+    const operationId = this.id();
+    const recordedAt = this.now();
+    const clean = label.trim() || "Merged identity";
+    this.tx(() => {
+      this.appendOperation(operationId, investigationId, "identity.merge", "completed", `Merged ${unique.length} entities as ${clean}.`, null, recordedAt);
+      this.append({
+        id: mergeId,
+        streamId: mergeId,
+        type: "identity.merged",
+        payload: { investigationId, entityIds: unique, label: clean },
+        validFrom: null,
+        validTo: null,
+        recordedAt,
+        causedBy: operationId,
+        supersedes: null,
+      });
+    });
+    return { mergeId };
+  }
+
+  splitIdentity(investigationId: string, mergeId: string): { operationId: string } {
+    const dossier = this.readInvestigation(investigationId);
+    if (!dossier) throw new StoreError("not_found", "Investigation not found.");
+    if (!dossier.identityMerges.some((merge) => merge.id === mergeId)) {
+      throw new StoreError("bad_request", "That merge is not active.");
+    }
+    const operationId = this.id();
+    const splitId = this.id();
+    const recordedAt = this.now();
+    this.tx(() => {
+      this.appendOperation(operationId, investigationId, "identity.split", "completed", "Split a merged identity.", null, recordedAt);
+      this.append({
+        id: splitId,
+        streamId: splitId,
+        type: "identity.split",
+        payload: { investigationId, mergeEventId: mergeId },
+        validFrom: null,
+        validTo: null,
+        recordedAt,
+        causedBy: operationId,
+        supersedes: mergeId,
+      });
+    });
+    return { operationId };
+  }
+
+  exportInvestigation(investigationId: string): {
+    exportedAt: string;
+    investigationId: string;
+    events: StoredEvent[];
+    dossier: Dossier;
+  } {
+    const dossier = this.readInvestigation(investigationId);
+    if (!dossier) throw new StoreError("not_found", "Investigation not found.");
+    const events = this.load().filter((event) => belongsToInvestigation(event, investigationId));
+    return { exportedAt: this.now(), investigationId, events, dossier };
+  }
+
   readInvestigation(investigationId: string, asOf?: AsOf): Dossier | null {
     return dossierFrom(this.load(asOf), investigationId, asOf);
   }
@@ -397,11 +572,11 @@ export class EvidenceStore {
     return project(this.load()).artifacts.get(artifactId) ?? null;
   }
 
-  search(investigationId: string, query: string, asOf?: AsOf): SearchHit[] {
+  search(investigationId: string, query: string, asOf?: AsOf, filter?: SearchFilter): SearchHit[] {
     if (!this.listInvestigations(asOf).some((item) => item.id === investigationId)) {
       throw new StoreError("not_found", "Investigation not found.");
     }
-    return searchFold(this.load(asOf), investigationId, query, asOf);
+    return searchFold(this.load(asOf), investigationId, query, asOf, filter);
   }
 
   readBlob(sha256: string): Buffer | null {
@@ -409,6 +584,37 @@ export class EvidenceStore {
     const blobPath = path.join(this.blobDir, sha256);
     if (!existsSync(blobPath)) return null;
     return readFileSync(blobPath);
+  }
+
+  private appendOperation(
+    operationId: string,
+    investigationId: string,
+    kind: string,
+    status: string,
+    summary: string,
+    artifactId: string | null,
+    recordedAt: string,
+  ): void {
+    this.append({
+      id: operationId,
+      streamId: operationId,
+      type: "operation.recorded",
+      payload: { investigationId, kind, status, summary, artifactId },
+      validFrom: null,
+      validTo: null,
+      recordedAt,
+      causedBy: null,
+      supersedes: null,
+    });
+  }
+
+  private assertBudget(investigationId: string): void {
+    const investigation = this.listInvestigations().find((item) => item.id === investigationId);
+    const limit = investigation?.toolCallLimit ?? 50;
+    const used = this.load().filter(
+      (event) => event.type === "operation.recorded" && event.payload["investigationId"] === investigationId,
+    ).length;
+    if (used >= limit) throw new StoreError("bad_request", "Tool-call budget is exhausted.");
   }
 
   private requireInvestigation(investigationId: string): void {
@@ -482,6 +688,13 @@ function toEvent(row: EventRow): StoredEvent {
     causedBy: row.caused_by,
     supersedes: row.supersedes,
   };
+}
+
+function belongsToInvestigation(event: StoredEvent, investigationId: string): boolean {
+  if (event.type === "investigation.opened" || event.type === "investigation.retitled") {
+    return event.streamId === investigationId;
+  }
+  return event.payload["investigationId"] === investigationId;
 }
 
 function samePair(a: string, b: string, c: string, d: string): boolean {

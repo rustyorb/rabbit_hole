@@ -16,6 +16,7 @@ export type Investigation = {
   id: string;
   title: string;
   openedAt: string;
+  toolCallLimit: number;
 };
 
 export type Artifact = {
@@ -64,6 +65,24 @@ export type IdentityCandidate = {
   artifactIds: string[];
 };
 
+export type IdentityMerge = {
+  id: string;
+  label: string;
+  entityIds: string[];
+};
+
+export type OpenQuestion = {
+  id: string;
+  kind: string;
+  text: string;
+  subjectId: string;
+};
+
+export type CitationReport = {
+  cycles: string[][];
+  statement: string;
+};
+
 export type GraphNode = {
   id: string;
   kind: "artifact" | "claim" | "entity";
@@ -84,6 +103,9 @@ export type Dossier = {
   claims: Claim[];
   operations: Operation[];
   identityCandidates: IdentityCandidate[];
+  identityMerges: IdentityMerge[];
+  openQuestions: OpenQuestion[];
+  citation: CitationReport;
   graph: { nodes: GraphNode[]; edges: GraphEdge[] };
   eventCount: number;
 };
@@ -94,6 +116,7 @@ export type SearchHit = {
   label: string;
   snippet: string;
   artifactId: string | null;
+  status: string | null;
 };
 
 export type AsOf = {

@@ -6,7 +6,11 @@ export type EventType =
   | "claim.asserted"
   | "relationship.linked"
   | "contradiction.recorded"
-  | "operation.recorded";
+  | "operation.recorded"
+  | "record.tombstoned"
+  | "record.restored"
+  | "identity.merged"
+  | "identity.split";
 
 export type StoredEvent = {
   id: string;
@@ -30,7 +34,8 @@ export type EpistemicStatus =
   | "hypothetical"
   | "source_documented"
   | "independently_corroborated"
-  | "contested";
+  | "contested"
+  | "contradicted";
 
 export type EpistemicAssessment = {
   status: EpistemicStatus;
@@ -44,6 +49,7 @@ export type Investigation = {
   id: string;
   title: string;
   openedAt: string;
+  toolCallLimit: number;
 };
 
 export type Artifact = {
@@ -105,6 +111,24 @@ export type IdentityCandidate = {
   artifactIds: string[];
 };
 
+export type IdentityMerge = {
+  id: string;
+  label: string;
+  entityIds: string[];
+};
+
+export type OpenQuestion = {
+  id: string;
+  kind: "contested" | "contradicted" | "hypothetical" | "identity";
+  text: string;
+  subjectId: string;
+};
+
+export type CitationReport = {
+  cycles: string[][];
+  statement: string;
+};
+
 export type GraphNode = {
   id: string;
   kind: "artifact" | "claim" | "entity";
@@ -126,6 +150,9 @@ export type Dossier = {
   relationships: Relationship[];
   operations: Operation[];
   identityCandidates: IdentityCandidate[];
+  identityMerges: IdentityMerge[];
+  openQuestions: OpenQuestion[];
+  citation: CitationReport;
   graph: { nodes: GraphNode[]; edges: GraphEdge[] };
   eventCount: number;
 };
@@ -136,6 +163,12 @@ export type SearchHit = {
   label: string;
   snippet: string;
   artifactId: string | null;
+  status: string | null;
+};
+
+export type SearchFilter = {
+  kind?: string;
+  status?: string;
 };
 
 export type Extraction = {

@@ -39,7 +39,55 @@ export function createApp(store: EvidenceStore): Hono {
   });
 
   app.get("/api/investigations/:id/search", (c) => {
-    return c.json(store.search(c.req.param("id"), c.req.query("q") ?? "", asOfFrom(c.req.query())));
+    const kind = c.req.query("kind");
+    const status = c.req.query("status");
+    const filter: { kind?: string; status?: string } = {};
+    if (kind) filter.kind = kind;
+    if (status) filter.status = status;
+    return c.json(store.search(c.req.param("id"), c.req.query("q") ?? "", asOfFrom(c.req.query()), filter));
+  });
+
+  app.get("/api/investigations/:id/export", (c) => c.json(store.exportInvestigation(c.req.param("id"))));
+
+  app.post("/api/investigations/:id/citations", async (c) => {
+    const body = await readJson(c.req.raw);
+    const fromArtifactId = typeof body["fromArtifactId"] === "string" ? body["fromArtifactId"] : "";
+    const toArtifactId = typeof body["toArtifactId"] === "string" ? body["toArtifactId"] : "";
+    store.recordCitation(c.req.param("id"), fromArtifactId, toArtifactId);
+    return c.json(store.readInvestigation(c.req.param("id")));
+  });
+
+  app.post("/api/investigations/:id/tombstones", async (c) => {
+    const body = await readJson(c.req.raw);
+    const targetId = typeof body["targetId"] === "string" ? body["targetId"] : "";
+    const targetKind = body["targetKind"];
+    if (targetKind !== "artifact" && targetKind !== "claim" && targetKind !== "entity") {
+      return c.json({ error: "bad_request", message: "targetKind must be artifact, claim, or entity." }, 400);
+    }
+    store.tombstone(c.req.param("id"), targetId, targetKind);
+    return c.json(store.readInvestigation(c.req.param("id")));
+  });
+
+  app.post("/api/investigations/:id/restores", async (c) => {
+    const body = await readJson(c.req.raw);
+    const targetId = typeof body["targetId"] === "string" ? body["targetId"] : "";
+    store.restore(c.req.param("id"), targetId);
+    return c.json(store.readInvestigation(c.req.param("id")));
+  });
+
+  app.post("/api/investigations/:id/identities", async (c) => {
+    const body = await readJson(c.req.raw);
+    const label = typeof body["label"] === "string" ? body["label"] : "";
+    const entityIds = Array.isArray(body["entityIds"])
+      ? body["entityIds"].filter((item): item is string => typeof item === "string")
+      : [];
+    store.mergeEntities(c.req.param("id"), entityIds, label);
+    return c.json(store.readInvestigation(c.req.param("id")));
+  });
+
+  app.post("/api/investigations/:id/identities/:mergeId/split", (c) => {
+    store.splitIdentity(c.req.param("id"), c.req.param("mergeId"));
+    return c.json(store.readInvestigation(c.req.param("id")));
   });
 
   app.post("/api/investigations/:id/contradictions", async (c) => {
@@ -71,7 +119,8 @@ export function createApp(store: EvidenceStore): Hono {
         validFrom,
         extraction: extractText(text),
       });
-      return c.json({ result, dossier: store.readInvestigation(investigationId) }, 201);
+      const dossier = citeMentionedTitles(store, investigationId, result.artifactId, text);
+      return c.json({ result, dossier }, 201);
     }
 
     const form = await c.req.parseBody();
@@ -91,7 +140,8 @@ export function createApp(store: EvidenceStore): Hono {
       validFrom,
       extraction: text ? extractText(text) : { claims: [], entities: [], mentions: [] },
     });
-    return c.json({ result, dossier: store.readInvestigation(investigationId) }, 201);
+    const dossier = citeMentionedTitles(store, investigationId, result.artifactId, text);
+    return c.json({ result, dossier }, 201);
   });
 
   app.get("/api/artifacts/:id/content", (c) => {
@@ -118,6 +168,19 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
   const body: unknown = await request.json().catch(() => ({}));
   if (!body || typeof body !== "object" || Array.isArray(body)) return {};
   return body as Record<string, unknown>;
+}
+
+function citeMentionedTitles(store: EvidenceStore, investigationId: string, artifactId: string, text: string | null) {
+  const dossier = store.readInvestigation(investigationId);
+  if (!dossier || !text) return dossier;
+  for (const artifact of dossier.artifacts) {
+    if (artifact.id === artifactId) continue;
+    const title = artifact.title.trim();
+    if (title.length < 8) continue;
+    if (!text.toLowerCase().includes(title.toLowerCase())) continue;
+    store.recordCitation(investigationId, artifactId, artifact.id);
+  }
+  return store.readInvestigation(investigationId);
 }
 
 function looksTextual(file: File): boolean {

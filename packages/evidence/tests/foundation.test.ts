@@ -1,0 +1,133 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, test } from "vitest";
+import { assessCitations, openStore, type EvidenceStore } from "../src/index.js";
+import { classifyClaim } from "../src/epistemic.js";
+
+const stores: EvidenceStore[] = [];
+
+function tempStore(now?: () => string): EvidenceStore {
+  const dir = mkdtempSync(path.join(tmpdir(), "rh-foundation-"));
+  const store = openStore({
+    dbPath: path.join(dir, "ledger.sqlite"),
+    blobDir: path.join(dir, "blobs"),
+    ...(now ? { now } : {}),
+  });
+  stores.push(store);
+  return store;
+}
+
+afterEach(() => {
+  for (const store of stores) store.close();
+  stores.length = 0;
+});
+
+function drop(store: EvidenceStore, investigationId: string, title: string, text: string) {
+  return store.ingestDocument({
+    investigationId,
+    title,
+    mediaType: "text/plain",
+    filename: null,
+    bytes: Buffer.from(`${title}\n${text}`),
+    text,
+    validFrom: null,
+    extraction: {
+      claims: [{ text, start: 0, end: text.length }],
+      entities: text.includes("Harbor Station")
+        ? [{ text: "Harbor Station", start: text.indexOf("Harbor Station"), end: text.indexOf("Harbor Station") + 14, kind: "name" }]
+        : [],
+      mentions: text.includes("Harbor Station") ? [{ claimIndex: 0, entityIndex: 0 }] : [],
+    },
+  });
+}
+
+describe("foundation provenance", () => {
+  test("citation silence is bounded to the artifacts on hand", () => {
+    const report = assessCitations(["a"], []);
+    expect(report.cycles).toEqual([]);
+    expect(report.statement).toBe("No circularity detected among the 1 artifacts held in this investigation.");
+  });
+
+  test("a citation cycle is reported and stays in the log", () => {
+    const store = tempStore();
+    const investigation = store.openInvestigation("Citations");
+    const memo = drop(store, investigation.id, "Northline memo", "Northline Instruments shipped the Kite-4 relay to Harbor Station.");
+    const log = drop(store, investigation.id, "Harbor Station log", "The Harbor Station log quotes the Northline memo.");
+    store.recordCitation(investigation.id, memo.artifactId, log.artifactId);
+    store.recordCitation(investigation.id, log.artifactId, memo.artifactId);
+    const dossier = store.readInvestigation(investigation.id);
+    expect(dossier?.citation.cycles).toHaveLength(1);
+    expect(dossier?.citation.statement).toContain("among the 2 artifacts held in this investigation");
+    expect(store.listEvents().some((event) => event.type === "relationship.linked" && event.payload["kind"] === "cites")).toBe(true);
+  });
+
+  test("a tombstone hides a claim without deleting the assertion", () => {
+    let clock = "2020-01-01T00:00:00.000Z";
+    const store = tempStore(() => clock);
+    const investigation = store.openInvestigation("Withdrawn");
+    clock = "2020-02-01T00:00:00.000Z";
+    const filed = drop(store, investigation.id, "Memo", "Northline Instruments lists Kite-4 as withdrawn in 1981.");
+    const claimId = filed.claimIds[0]!;
+    clock = "2020-03-01T00:00:00.000Z";
+    store.tombstone(investigation.id, claimId, "claim");
+    expect(store.readInvestigation(investigation.id)?.claims).toHaveLength(0);
+    expect(store.readInvestigation(investigation.id, { recordedAt: "2020-02-15T00:00:00.000Z" })?.claims).toHaveLength(1);
+    expect(store.listEvents().some((event) => event.type === "claim.asserted")).toBe(true);
+    clock = "2020-04-01T00:00:00.000Z";
+    store.restore(investigation.id, claimId);
+    expect(store.readInvestigation(investigation.id)?.claims).toHaveLength(1);
+  });
+
+  test("an identity merge is reversible and leaves both entities in the log", () => {
+    const store = tempStore();
+    const investigation = store.openInvestigation("Aliases");
+    drop(store, investigation.id, "One memo", "One memo mentions Harbor Station in the log.");
+    drop(store, investigation.id, "Two memo", "Two memo mentions Harbor Station in the log.");
+    const before = store.readInvestigation(investigation.id);
+    expect(before?.identityCandidates).toHaveLength(1);
+    const entityIds = before!.identityCandidates[0]!.entityIds;
+    const { mergeId } = store.mergeEntities(investigation.id, entityIds, "Harbor Station");
+    const merged = store.readInvestigation(investigation.id);
+    expect(merged?.identityCandidates).toHaveLength(0);
+    expect(merged?.identityMerges.map((merge) => merge.label)).toEqual(["Harbor Station"]);
+    expect(merged?.entities).toHaveLength(2);
+    store.splitIdentity(investigation.id, mergeId);
+    expect(store.readInvestigation(investigation.id)?.identityCandidates).toHaveLength(1);
+    expect(store.listEvents().some((event) => event.type === "identity.merged")).toBe(true);
+  });
+
+  test("the weaker side of a contradiction is contradicted", () => {
+    const shared = "Kite-4 was withdrawn in 1979.";
+    const claims = [
+      { id: "early", text: "Kite-4 was withdrawn in 1981.", artifactId: "a" },
+      { id: "late", text: shared, artifactId: "b" },
+      { id: "late-again", text: shared, artifactId: "c" },
+    ];
+    const early = classifyClaim(claims[0]!, { claims, contradictions: [{ claimId: "early", otherClaimId: "late" }] });
+    const late = classifyClaim(claims[1]!, { claims, contradictions: [{ claimId: "early", otherClaimId: "late" }] });
+    expect(early.status).toBe("contradicted");
+    expect(early.rule).toBe("contradiction.contradicted");
+    expect(late.status).toBe("contested");
+  });
+
+  test("ingest stops when the tool-call budget is spent", () => {
+    const store = tempStore();
+    const investigation = store.openInvestigation("Budget", 1);
+    drop(store, investigation.id, "Memo", "Northline Instruments shipped the Kite-4 relay to Harbor Station.");
+    expect(() => drop(store, investigation.id, "Log", "Harbor Station logged the relay on 12 March 1978.")).toThrow(
+      /budget/i,
+    );
+    expect(store.readInvestigation(investigation.id)?.artifacts).toHaveLength(1);
+  });
+
+  test("export returns the original events and the current dossier", () => {
+    const store = tempStore();
+    const investigation = store.openInvestigation("Export");
+    drop(store, investigation.id, "Memo", "Northline Instruments shipped the Kite-4 relay to Harbor Station.");
+    const exported = store.exportInvestigation(investigation.id);
+    expect(exported.events.some((event) => event.type === "artifact.preserved" && event.payload["title"] === "Memo")).toBe(true);
+    expect(exported.dossier.investigation.title).toBe("Export");
+    expect(exported.dossier.citation.statement).toContain("No circularity detected");
+  });
+});

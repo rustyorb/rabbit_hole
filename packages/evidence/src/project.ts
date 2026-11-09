@@ -1,4 +1,5 @@
 import { classifyClaim } from "./epistemic.js";
+import { assessCitations } from "./lineage.js";
 import type {
   Artifact,
   AsOf,
@@ -8,12 +9,17 @@ import type {
   GraphEdge,
   GraphNode,
   IdentityCandidate,
+  IdentityMerge,
   Investigation,
+  OpenQuestion,
   Operation,
   Relationship,
+  SearchFilter,
   SearchHit,
   StoredEvent,
 } from "./types.js";
+
+type MergeState = IdentityMerge & { investigationId: string; active: boolean };
 
 type Fold = {
   investigations: Map<string, Investigation>;
@@ -23,6 +29,8 @@ type Fold = {
   relationships: Relationship[];
   operations: Operation[];
   contradictions: { id: string; investigationId: string; claimId: string; otherClaimId: string }[];
+  hidden: Set<string>;
+  merges: MergeState[];
 };
 
 export function visibleAt(event: StoredEvent, asOf: AsOf | undefined): boolean {
@@ -41,12 +49,24 @@ export function project(events: StoredEvent[], asOf?: AsOf): Fold {
     relationships: [],
     operations: [],
     contradictions: [],
+    hidden: new Set(),
+    merges: [],
   };
 
   for (const event of events) {
     if (!visibleAt(event, asOf)) continue;
     apply(fold, event);
   }
+
+  for (const id of fold.hidden) {
+    fold.artifacts.delete(id);
+    fold.entities.delete(id);
+    fold.claims.delete(id);
+  }
+  fold.relationships = fold.relationships.filter((rel) => !fold.hidden.has(rel.fromId) && !fold.hidden.has(rel.toId));
+  fold.contradictions = fold.contradictions.filter(
+    (item) => !fold.hidden.has(item.claimId) && !fold.hidden.has(item.otherClaimId),
+  );
 
   for (const claim of fold.claims.values()) {
     claim.entityIds = fold.relationships
@@ -73,6 +93,9 @@ export function dossierFrom(events: StoredEvent[], investigationId: string, asOf
     (item) => visibleClaimIds.has(item.claimId) && visibleClaimIds.has(item.otherClaimId),
   );
 
+  const activeMerges = fold.merges.filter((merge) => merge.active && merge.investigationId === investigationId);
+  const identityCandidates = candidates(entities, activeMerges);
+
   const claims: Claim[] = bareClaims.map((claim) => ({
     ...claim,
     epistemic: classifyClaim(
@@ -95,7 +118,10 @@ export function dossierFrom(events: StoredEvent[], investigationId: string, asOf
   ];
 
   const edges: GraphEdge[] = relationships
-    .filter((rel) => claimIds.has(rel.fromId) && (artifactIds.has(rel.toId) || entityIds.has(rel.toId)))
+    .filter((rel) => {
+      if (rel.kind === "cites") return artifactIds.has(rel.fromId) && artifactIds.has(rel.toId);
+      return claimIds.has(rel.fromId) && (artifactIds.has(rel.toId) || entityIds.has(rel.toId));
+    })
     .map((rel) => ({ id: rel.id, from: rel.fromId, to: rel.toId, kind: rel.kind }));
 
   for (const link of activeContradictions) {
@@ -107,6 +133,19 @@ export function dossierFrom(events: StoredEvent[], investigationId: string, asOf
     });
   }
 
+  for (const merge of activeMerges) {
+    const [first, ...rest] = merge.entityIds;
+    if (!first) continue;
+    for (const other of rest) {
+      if (!entityIds.has(first) || !entityIds.has(other)) continue;
+      edges.push({ id: `${merge.id}:${other}`, from: first, to: other, kind: "same_as" });
+    }
+  }
+
+  const cites = relationships
+    .filter((rel) => rel.kind === "cites")
+    .map((rel) => ({ fromId: rel.fromId, toId: rel.toId }));
+
   return {
     investigation,
     artifacts,
@@ -114,52 +153,77 @@ export function dossierFrom(events: StoredEvent[], investigationId: string, asOf
     claims,
     relationships,
     operations,
-    identityCandidates: candidates(entities),
+    identityCandidates,
+    identityMerges: activeMerges.map((merge) => ({ id: merge.id, label: merge.label, entityIds: merge.entityIds })),
+    openQuestions: questions(claims, identityCandidates),
+    citation: assessCitations(
+      artifacts.map((artifact) => artifact.id),
+      cites,
+    ),
     graph: { nodes, edges },
     eventCount: events.length,
   };
 }
 
-export function searchFold(events: StoredEvent[], investigationId: string, query: string, asOf?: AsOf): SearchHit[] {
+export function searchFold(
+  events: StoredEvent[],
+  investigationId: string,
+  query: string,
+  asOf?: AsOf,
+  filter?: SearchFilter,
+): SearchHit[] {
   const dossier = dossierFrom(events, investigationId, asOf);
   if (!dossier) return [];
   const needle = query.trim().toLowerCase();
-  if (!needle) return [];
+  const kind = filter?.kind ?? "";
+  const status = filter?.status ?? "";
+  if (!needle && !kind && !status) return [];
   const hits: SearchHit[] = [];
 
-  for (const artifact of dossier.artifacts) {
-    const hay = `${artifact.title}\n${artifact.text ?? ""}`.toLowerCase();
-    const at = hay.indexOf(needle);
-    if (at === -1) continue;
-    hits.push({
-      kind: "artifact",
-      id: artifact.id,
-      label: artifact.title,
-      snippet: snippet(artifact.text ?? artifact.title, needle),
-      artifactId: artifact.id,
-    });
+  const allows = (hitKind: string) => !kind || kind === hitKind;
+
+  if (allows("artifact") && !status) {
+    for (const artifact of dossier.artifacts) {
+      const hay = `${artifact.title}\n${artifact.text ?? ""}`.toLowerCase();
+      if (needle && !hay.includes(needle)) continue;
+      hits.push({
+        kind: "artifact",
+        id: artifact.id,
+        label: artifact.title,
+        snippet: snippet(artifact.text ?? artifact.title, needle),
+        artifactId: artifact.id,
+        status: null,
+      });
+    }
   }
 
-  for (const entity of dossier.entities) {
-    if (!entity.name.toLowerCase().includes(needle)) continue;
-    hits.push({
-      kind: "entity",
-      id: entity.id,
-      label: entity.name,
-      snippet: entity.kind,
-      artifactId: entity.artifactId,
-    });
+  if (allows("entity") && !status) {
+    for (const entity of dossier.entities) {
+      if (needle && !entity.name.toLowerCase().includes(needle)) continue;
+      hits.push({
+        kind: "entity",
+        id: entity.id,
+        label: entity.name,
+        snippet: entity.kind,
+        artifactId: entity.artifactId,
+        status: null,
+      });
+    }
   }
 
-  for (const claim of dossier.claims) {
-    if (!claim.text.toLowerCase().includes(needle)) continue;
-    hits.push({
-      kind: "claim",
-      id: claim.id,
-      label: clip(claim.text, 140),
-      snippet: snippet(claim.text, needle),
-      artifactId: claim.artifactId,
-    });
+  if (allows("claim")) {
+    for (const claim of dossier.claims) {
+      if (needle && !claim.text.toLowerCase().includes(needle)) continue;
+      if (status && claim.epistemic.status !== status) continue;
+      hits.push({
+        kind: "claim",
+        id: claim.id,
+        label: clip(claim.text, 140),
+        snippet: snippet(claim.text, needle || claim.text),
+        artifactId: claim.artifactId,
+        status: claim.epistemic.status,
+      });
+    }
   }
 
   return hits;
@@ -173,6 +237,7 @@ function apply(fold: Fold, event: StoredEvent): void {
         id: event.streamId,
         title: stringField(payload, "title") || "Untitled investigation",
         openedAt: event.recordedAt,
+        toolCallLimit: numberField(payload, "toolCallLimit") || 50,
       });
       return;
     }
@@ -255,14 +320,44 @@ function apply(fold: Fold, event: StoredEvent): void {
       });
       return;
     }
+    case "record.tombstoned": {
+      const targetId = stringField(payload, "targetId");
+      if (targetId) fold.hidden.add(targetId);
+      return;
+    }
+    case "record.restored": {
+      const targetId = stringField(payload, "targetId");
+      if (targetId) fold.hidden.delete(targetId);
+      return;
+    }
+    case "identity.merged": {
+      const entityIds = Array.isArray(payload["entityIds"])
+        ? payload["entityIds"].filter((item): item is string => typeof item === "string")
+        : [];
+      fold.merges.push({
+        id: event.streamId,
+        investigationId: stringField(payload, "investigationId"),
+        label: stringField(payload, "label"),
+        entityIds,
+        active: true,
+      });
+      return;
+    }
+    case "identity.split": {
+      const merge = fold.merges.find((item) => item.id === stringField(payload, "mergeEventId"));
+      if (merge) merge.active = false;
+      return;
+    }
     default:
       return;
   }
 }
 
-function candidates(entities: Entity[]): IdentityCandidate[] {
+function candidates(entities: Entity[], merges: MergeState[]): IdentityCandidate[] {
+  const merged = new Set(merges.filter((merge) => merge.active).flatMap((merge) => merge.entityIds));
   const groups = new Map<string, Entity[]>();
   for (const entity of entities) {
+    if (merged.has(entity.id)) continue;
     const key = entity.name.toLowerCase();
     const list = groups.get(key) ?? [];
     list.push(entity);
@@ -278,6 +373,26 @@ function candidates(entities: Entity[]): IdentityCandidate[] {
       label: first.name,
       entityIds: group.map((entity) => entity.id),
       artifactIds,
+    });
+  }
+  return found;
+}
+
+function questions(claims: Claim[], identityCandidates: IdentityCandidate[]): OpenQuestion[] {
+  const found: OpenQuestion[] = [];
+  for (const claim of claims) {
+    const kind = claim.epistemic.status;
+    if (kind !== "contested" && kind !== "contradicted" && kind !== "hypothetical") continue;
+    found.push({ id: `question-${claim.id}`, kind, text: claim.text, subjectId: claim.id });
+  }
+  for (const candidate of identityCandidates) {
+    const subjectId = candidate.entityIds[0];
+    if (!subjectId) continue;
+    found.push({
+      id: `question-${candidate.label.toLowerCase()}`,
+      kind: "identity",
+      text: `${candidate.label} appears in ${candidate.artifactIds.length} fragments and has not been merged.`,
+      subjectId,
     });
   }
   return found;

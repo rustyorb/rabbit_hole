@@ -32,6 +32,20 @@ export function classifyClaim(
   const supportArtifactIds = supportOf(claim, corpus.claims);
 
   if (contradictingClaimIds.length > 0) {
+    const beaten = contradictingClaimIds.some((id) => {
+      const other = corpus.claims.find((item) => item.id === id);
+      if (!other) return false;
+      return supportOf(other, corpus.claims).length > supportArtifactIds.length;
+    });
+    if (beaten) {
+      return {
+        status: "contradicted",
+        rule: "contradiction.contradicted",
+        basis: "A contradicting claim is anchored to more independent artifacts.",
+        supportArtifactIds,
+        contradictingClaimIds,
+      };
+    }
     return {
       status: "contested",
       rule: "contradiction.contested",
