@@ -689,10 +689,19 @@ function DossierView({
         <ul>
           {dossier.openQuestions.map((question) => (
             <li key={question.id}>
-              <button type="button" onClick={() => onSelect({ kind: question.kind === "identity" ? "entity" : "claim", id: question.subjectId })}>
-                <span className={`badge ${question.kind}`}>{question.kind}</span>
+              <button
+                type="button"
+                onClick={() =>
+                  onSelect({
+                    kind: question.kind === "identity" ? "entity" : question.kind === "missing_source" ? "artifact" : "claim",
+                    id: question.subjectId,
+                  })
+                }
+              >
+                <span className={`badge ${question.kind}`}>{question.kind.replace("_", " ")}</span>
                 <span>{question.text}</span>
               </button>
+              <p className="muted small">Would resolve it: {question.resolution}</p>
             </li>
           ))}
         </ul>
@@ -888,6 +897,12 @@ function Inspector({
               <p>
                 {artifact.mediaType} · sha256 {artifact.sha256.slice(0, 16)} · {artifact.validFrom ?? "no valid time"}
               </p>
+              {artifact.sourceUrl ? (
+                <p className="muted small">
+                  Acquired from <a href={artifact.sourceUrl} target="_blank" rel="noreferrer">{artifact.sourceUrl}</a>
+                  {artifact.acquiredBy ? ` by ${artifact.acquiredBy}` : ""} · {artifact.recordedAt}
+                </p>
+              ) : null}
             </header>
             {artifact.mediaType.startsWith("image/") && (
               <img src={`/api/artifacts/${artifact.id}/content`} alt={artifact.title} />

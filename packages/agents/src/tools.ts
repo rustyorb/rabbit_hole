@@ -68,29 +68,12 @@ export async function executeTool(
     case "fetch_url": {
       const url = stringInput(action.input, "url");
       if (!url) return "No URL was fetched. The tool input had no url.";
-      let page;
-      try {
-        page = await fetchRemotePage(url, options?.allowPrivateFetch ? { allowPrivate: true } : {});
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "Fetch failed.";
-        return `URL fetch refused or failed: ${message}`;
-      }
-      const header = `Source URL: ${page.finalUrl}\nFetched by: ${author}\nContent-Type: ${page.contentType}\n\n`;
-      const text = page.text ? `${header}${page.text}` : header;
-      const result = store.ingestDocument({
-        investigationId,
-        title: page.title,
-        mediaType: page.contentType,
-        filename: null,
-        bytes: page.bytes,
-        text: page.text || null,
-        validFrom: null,
-        extraction: page.text ? extractText(page.text) : { claims: [], entities: [], mentions: [] },
-      });
+      const preserved = await preserveUrl(store, investigationId, url, author, options);
+      if ("error" in preserved) return `URL fetch refused or failed: ${preserved.error}`;
       return [
-        `Preserved artifact ${result.artifactId} from ${page.finalUrl}.`,
-        `sha256=${store.getArtifact(result.artifactId)?.sha256.slice(0, 16) ?? "unknown"}`,
-        page.text ? `Extracted text (first 2000 chars):\n${page.text.slice(0, 2000)}` : "No text could be extracted; bytes are preserved.",
+        `Preserved artifact ${preserved.artifactId} from ${preserved.finalUrl}.`,
+        `sha256=${preserved.sha256.slice(0, 16)}`,
+        preserved.text ? `Extracted text (first 2000 chars):\n${preserved.text.slice(0, 2000)}` : "No text could be extracted; bytes are preserved.",
       ].join("\n");
     }
     case "propose_hypothesis": {
@@ -110,6 +93,51 @@ export async function executeTool(
     default:
       return "Unknown tool. No work was performed.";
   }
+}
+
+export type PreservedUrl = {
+  artifactId: string;
+  finalUrl: string;
+  sha256: string;
+  text: string;
+  duplicate: boolean;
+  claimIds: string[];
+};
+
+/** Fetch a page and preserve it as an artifact with a "Source URL:" header so the ledger knows which URL it holds. */
+export async function preserveUrl(
+  store: EvidenceStore,
+  investigationId: string,
+  url: string,
+  author: string,
+  options?: ToolOptions,
+): Promise<PreservedUrl | { error: string }> {
+  let page;
+  try {
+    page = await fetchRemotePage(url, options?.allowPrivateFetch ? { allowPrivate: true } : {});
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Fetch failed." };
+  }
+  const result = store.ingestDocument({
+    investigationId,
+    title: page.title,
+    mediaType: page.contentType,
+    filename: null,
+    bytes: page.bytes,
+    text: page.text || null,
+    validFrom: null,
+    extraction: page.text ? extractText(page.text) : { claims: [], entities: [], mentions: [] },
+    sourceUrl: page.finalUrl,
+    acquiredBy: author,
+  });
+  return {
+    artifactId: result.artifactId,
+    finalUrl: page.finalUrl,
+    sha256: store.getArtifact(result.artifactId)?.sha256 ?? "",
+    text: page.text,
+    duplicate: result.duplicate,
+    claimIds: result.claimIds,
+  };
 }
 
 function stringInput(input: Record<string, unknown>, key: string): string {

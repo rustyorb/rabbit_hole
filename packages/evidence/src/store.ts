@@ -256,6 +256,8 @@ export class EvidenceStore {
           byteLength: input.bytes.byteLength,
           text: input.text,
           filename: input.filename,
+          sourceUrl: input.sourceUrl ?? null,
+          acquiredBy: input.acquiredBy ?? null,
         },
         validFrom: input.validFrom,
         validTo: null,

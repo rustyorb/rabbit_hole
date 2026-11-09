@@ -397,6 +397,8 @@ async function ingestFromUrl(
     text: page.text || null,
     validFrom,
     extraction: page.text ? extractText(page.text) : { claims: [], entities: [], mentions: [] },
+    sourceUrl: page.finalUrl,
+    acquiredBy: "analyst",
   });
   return { ...result, text: page.text || null };
 }

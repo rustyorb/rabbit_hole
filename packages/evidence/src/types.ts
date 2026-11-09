@@ -67,6 +67,10 @@ export type Artifact = {
   byteLength: number;
   text: string | null;
   filename: string | null;
+  /** Where the bytes were acquired from, when they came over the network. */
+  sourceUrl: string | null;
+  /** Who or what acquired it: "analyst", an agent role, or "frontier". */
+  acquiredBy: string | null;
   validFrom: string | null;
   recordedAt: string;
 };
@@ -179,9 +183,17 @@ export type GlobalSearchHit = SearchHit & {
 
 export type OpenQuestion = {
   id: string;
-  kind: "contested" | "contradicted" | "hypothetical" | "identity";
+  /**
+   * conflict: two anchored claims disagree; a third independent source would settle it.
+   * missing_source: an artifact cites a URL that is not held; fetching it closes the gap.
+   */
+  kind: "contested" | "contradicted" | "hypothetical" | "identity" | "conflict" | "missing_source";
   text: string;
   subjectId: string;
+  /** For conflict: the other claim. For missing_source: the URL to fetch. */
+  target: string | null;
+  /** What evidence would close this question; the Frontier uses it to pick work. */
+  resolution: string;
 };
 
 export type CitationReport = {
@@ -251,6 +263,8 @@ export type IngestInput = {
   text: string | null;
   validFrom: string | null;
   extraction: Extraction;
+  sourceUrl?: string | null | undefined;
+  acquiredBy?: string | null | undefined;
 };
 
 export type IngestResult = {

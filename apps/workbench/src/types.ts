@@ -27,6 +27,8 @@ export type Artifact = {
   byteLength: number;
   text: string | null;
   filename: string | null;
+  sourceUrl: string | null;
+  acquiredBy: string | null;
   validFrom: string | null;
   recordedAt: string;
 };
@@ -76,6 +78,8 @@ export type OpenQuestion = {
   kind: string;
   text: string;
   subjectId: string;
+  target: string | null;
+  resolution: string;
 };
 
 export type CitationReport = {

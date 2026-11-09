@@ -121,6 +121,43 @@ describe("foundation provenance", () => {
     expect(store.readInvestigation(investigation.id)?.artifacts).toHaveLength(1);
   });
 
+  test("open questions name conflicts once per pair and cited URLs that are not held", () => {
+    const store = tempStore();
+    const investigation = store.openInvestigation("Questions");
+    drop(store, investigation.id, "Memo", "Kite-4 was withdrawn in 1981.");
+    drop(store, investigation.id, "Log", "Kite-4 was withdrawn in 1979.");
+    drop(store, investigation.id, "Reference", "The notice is at https://example.org/kite4-notice.");
+    const dossier = store.readInvestigation(investigation.id)!;
+    const conflicts = dossier.openQuestions.filter((question) => question.kind === "conflict");
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0]?.target).toBeTruthy();
+    expect(conflicts[0]?.text).toContain("1981");
+    expect(conflicts[0]?.text).toContain("1979");
+    const missing = dossier.openQuestions.filter((question) => question.kind === "missing_source");
+    expect(missing).toHaveLength(1);
+    expect(missing[0]?.target).toBe("https://example.org/kite4-notice");
+    expect(missing[0]?.text).toContain("Reference cites");
+    expect(dossier.openQuestions.filter((question) => question.kind === "contested")).toHaveLength(0);
+
+    // Holding the page closes the missing-source question.
+    const page = "The notice.";
+    store.ingestDocument({
+      investigationId: investigation.id,
+      title: "kite4-notice",
+      mediaType: "text/plain",
+      filename: null,
+      bytes: Buffer.from(page),
+      text: page,
+      validFrom: null,
+      extraction: { claims: [], entities: [], mentions: [] },
+      sourceUrl: "https://example.org/kite4-notice/",
+      acquiredBy: "frontier",
+    });
+    const after = store.readInvestigation(investigation.id)!;
+    expect(after.openQuestions.filter((question) => question.kind === "missing_source")).toHaveLength(0);
+    expect(after.artifacts.find((artifact) => artifact.title === "kite4-notice")?.acquiredBy).toBe("frontier");
+  });
+
   test("raising the budget is an appended event and unblocks the ledger", () => {
     const store = tempStore();
     const investigation = store.openInvestigation("Budget", 1);

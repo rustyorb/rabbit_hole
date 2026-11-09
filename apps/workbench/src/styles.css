@@ -184,7 +184,10 @@ mark { background: var(--mark); color: var(--text); padding: 0 2px; }
 
 .badge { font-family: var(--mono); font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--blue); }
 .badge.independently_corroborated { color: var(--green); }
-.badge.contested, .badge.contradicted { color: var(--red); }
+.badge.contested, .badge.contradicted, .badge.conflict { color: var(--red); }
+.badge.missing_source { color: var(--amber); }
+.small { font-size: 12px; margin: 2px 0 0 0; }
+.warn { color: var(--amber); font-family: var(--mono); font-size: 12px; }
 .edge.same_as { stroke: var(--green); stroke-dasharray: 2 3; }
 .badge.hypothetical { color: var(--muted); }
 

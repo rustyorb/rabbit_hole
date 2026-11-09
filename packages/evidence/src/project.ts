@@ -172,7 +172,7 @@ export function dossierFrom(events: StoredEvent[], investigationId: string, asOf
     agentCampaigns: fold.campaigns.filter((item) => item.investigationId === investigationId),
     identityCandidates,
     identityMerges: activeMerges.map((merge) => ({ id: merge.id, label: merge.label, entityIds: merge.entityIds })),
-    openQuestions: questions(claims, identityCandidates),
+    openQuestions: questions(claims, identityCandidates, artifacts),
     citation: assessCitations(
       artifacts.map((artifact) => artifact.id),
       cites,
@@ -283,6 +283,8 @@ function apply(fold: Fold, event: StoredEvent): void {
         byteLength: numberField(payload, "byteLength"),
         text: payload["text"] === null ? null : stringField(payload, "text"),
         filename: payload["filename"] === null ? null : stringField(payload, "filename") || null,
+        sourceUrl: stringField(payload, "sourceUrl") || null,
+        acquiredBy: stringField(payload, "acquiredBy") || null,
         validFrom: event.validFrom,
         recordedAt: event.recordedAt,
       });
@@ -459,13 +461,51 @@ function candidates(entities: Entity[], merges: MergeState[]): IdentityCandidate
   return found;
 }
 
-function questions(claims: Claim[], identityCandidates: IdentityCandidate[]): OpenQuestion[] {
+function questions(claims: Claim[], identityCandidates: IdentityCandidate[], artifacts: Artifact[]): OpenQuestion[] {
   const found: OpenQuestion[] = [];
+  const byId = new Map(claims.map((claim) => [claim.id, claim]));
+  const pairs = new Set<string>();
+
   for (const claim of claims) {
     const kind = claim.epistemic.status;
-    if (kind !== "contested" && kind !== "contradicted" && kind !== "hypothetical") continue;
-    found.push({ id: `question-${claim.id}`, kind, text: claim.text, subjectId: claim.id });
+    if (kind === "hypothetical") {
+      found.push({
+        id: `question-${claim.id}`,
+        kind,
+        text: claim.text,
+        subjectId: claim.id,
+        target: null,
+        resolution: "A preserved source that states this would anchor it.",
+      });
+      continue;
+    }
+    if (kind !== "contested" && kind !== "contradicted") continue;
+    for (const otherId of claim.epistemic.contradictingClaimIds) {
+      const key = [claim.id, otherId].sort().join(":");
+      if (pairs.has(key)) continue;
+      pairs.add(key);
+      const other = byId.get(otherId);
+      found.push({
+        id: `conflict-${key}`,
+        kind: "conflict",
+        text: `"${clip(claim.text, 90)}" disagrees with "${clip(other?.text ?? otherId, 90)}".`,
+        subjectId: claim.id,
+        target: otherId,
+        resolution: "A third artifact with no shared source, or the earlier primary document, would settle which side holds.",
+      });
+    }
+    if (claim.epistemic.contradictingClaimIds.length === 0) {
+      found.push({
+        id: `question-${claim.id}`,
+        kind,
+        text: claim.text,
+        subjectId: claim.id,
+        target: null,
+        resolution: "Locate the contradicting source and compare provenance.",
+      });
+    }
   }
+
   for (const candidate of identityCandidates) {
     const subjectId = candidate.entityIds[0];
     if (!subjectId) continue;
@@ -474,9 +514,37 @@ function questions(claims: Claim[], identityCandidates: IdentityCandidate[]): Op
       kind: "identity",
       text: `${candidate.label} appears in ${candidate.artifactIds.length} fragments and has not been merged.`,
       subjectId,
+      target: null,
+      resolution: "Confirm the mentions refer to one subject, then merge; or record why they differ.",
     });
   }
+
+  const heldUrls = new Set(artifacts.flatMap((artifact) => (artifact.sourceUrl ? [canonicalUrl(artifact.sourceUrl)] : [])));
+  const seenUrls = new Set<string>();
+  for (const artifact of artifacts) {
+    const body = artifact.text ?? "";
+    const own = artifact.sourceUrl ? canonicalUrl(artifact.sourceUrl) : null;
+    for (const raw of body.match(/https?:\/\/[^\s<>"')\]]+/g) ?? []) {
+      const url = canonicalUrl(raw);
+      if (own === url) continue;
+      if (heldUrls.has(url) || seenUrls.has(url)) continue;
+      seenUrls.add(url);
+      found.push({
+        id: `missing-${url}`,
+        kind: "missing_source",
+        text: `${artifact.title} cites ${url}, which is not held.`,
+        subjectId: artifact.id,
+        target: url,
+        resolution: "Fetch and preserve the cited page so the reference can be checked rather than trusted.",
+      });
+      if (seenUrls.size >= 20) break;
+    }
+  }
   return found;
+}
+
+function canonicalUrl(raw: string): string {
+  return raw.replace(/[.,;:!?)\]]+$/, "").replace(/\/+$/, "").toLowerCase();
 }
 
 function snippet(text: string, needle: string): string {
