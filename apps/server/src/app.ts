@@ -43,6 +43,9 @@ type ActiveCampaign = {
   subjectId: string;
   startedAt: string;
   controller: AbortController;
+  /** When set, lanes wait on this promise before their next model call. */
+  paused: { promise: Promise<void>; resume: () => void } | null;
+  pausedAt: string | null;
 };
 
 export function createApp(store: EvidenceStore, options?: { model?: ModelSource | null; openScratchStore?: () => EvidenceStore; toolOptions?: ToolOptions }): Hono {
@@ -55,9 +58,39 @@ export function createApp(store: EvidenceStore, options?: { model?: ModelSource 
   // person can terminate a run that is still spending budget.
   const active = new Map<string, ActiveCampaign>();
   const startCampaign = (investigationId: string, kind: ActiveCampaign["kind"], subjectId: string): ActiveCampaign => {
-    const campaign: ActiveCampaign = { id: randomUUID(), investigationId, kind, subjectId, startedAt: new Date().toISOString(), controller: new AbortController() };
+    const campaign: ActiveCampaign = { id: randomUUID(), investigationId, kind, subjectId, startedAt: new Date().toISOString(), controller: new AbortController(), paused: null, pausedAt: null };
     active.set(campaign.id, campaign);
     return campaign;
+  };
+  // The gate every lane awaits before a model call. Pausing swaps in an unresolved promise;
+  // resuming resolves it. A terminate while paused also releases the gate so the lane can record why it stopped.
+  const gateFor = (campaign: ActiveCampaign) => async () => {
+    while (campaign.paused && !campaign.controller.signal.aborted) await campaign.paused.promise;
+  };
+  const pause = (campaign: ActiveCampaign) => {
+    if (campaign.paused) return;
+    let resume = () => undefined as void;
+    const promise = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    campaign.paused = { promise, resume };
+    campaign.pausedAt = new Date().toISOString();
+    try {
+      store.recordAgentStep({ investigationId: campaign.investigationId, taskId: campaign.id, role: "planner", kind: "agent.pause", summary: `${campaign.kind} paused by the analyst.`, model: "ledger" });
+    } catch {
+      // The pause still holds; the ledger simply did not take the note.
+    }
+  };
+  const resume = (campaign: ActiveCampaign) => {
+    if (!campaign.paused) return;
+    campaign.paused.resume();
+    campaign.paused = null;
+    campaign.pausedAt = null;
+    try {
+      store.recordAgentStep({ investigationId: campaign.investigationId, taskId: campaign.id, role: "planner", kind: "agent.resume", summary: `${campaign.kind} resumed by the analyst.`, model: "ledger" });
+    } catch {
+      // Same as above.
+    }
   };
   const describe = (campaign: ActiveCampaign) => {
     const dossier = store.readInvestigation(campaign.investigationId);
@@ -70,8 +103,24 @@ export function createApp(store: EvidenceStore, options?: { model?: ModelSource 
       startedAt: campaign.startedAt,
       steps,
       stopping: campaign.controller.signal.aborted,
+      paused: campaign.paused !== null,
+      pausedAt: campaign.pausedAt,
     };
   };
+
+  app.post("/api/campaigns/:id/pause", (c) => {
+    const campaign = active.get(c.req.param("id"));
+    if (!campaign) return c.json({ error: "not_found", message: "No such campaign is running." }, 404);
+    pause(campaign);
+    return c.json(describe(campaign));
+  });
+
+  app.post("/api/campaigns/:id/resume", (c) => {
+    const campaign = active.get(c.req.param("id"));
+    if (!campaign) return c.json({ error: "not_found", message: "No such campaign is running." }, 404);
+    resume(campaign);
+    return c.json(describe(campaign));
+  });
 
   app.get("/api/campaigns/active", (c) => {
     const investigationId = c.req.query("investigationId");
@@ -82,6 +131,7 @@ export function createApp(store: EvidenceStore, options?: { model?: ModelSource 
     const campaign = active.get(c.req.param("id"));
     if (!campaign) return c.json({ error: "not_found", message: "No such campaign is running." }, 404);
     campaign.controller.abort("the analyst");
+    if (campaign.paused) resume(campaign);
     return c.json(describe(campaign));
   });
 
@@ -274,6 +324,7 @@ export function createApp(store: EvidenceStore, options?: { model?: ModelSource 
         maxToolCalls: numberBody(body, "maxToolCalls") ?? 8,
         toolOptions,
         signal: campaign.controller.signal,
+        gate: gateFor(campaign),
       });
       store.recordAgentCampaign({
         investigationId: c.req.param("id"),
@@ -317,6 +368,7 @@ export function createApp(store: EvidenceStore, options?: { model?: ModelSource 
         maxToolCalls: numberBody(body, "maxToolCalls") ?? 9,
         toolOptions,
         signal: campaign.controller.signal,
+        gate: gateFor(campaign),
       });
       store.recordAgentCampaign({
         investigationId: c.req.param("id"),
@@ -374,6 +426,7 @@ export function createApp(store: EvidenceStore, options?: { model?: ModelSource 
         maxToolCalls: numberBody(body, "maxToolCalls") ?? 10,
         actor: "analyst",
         signal: campaign.controller.signal,
+        gate: gateFor(campaign),
       });
       return c.json({ ...result, campaignId: campaign.id, terminated: campaign.controller.signal.aborted, dossier: store.readInvestigation(c.req.param("id")) });
     } catch (error) {
@@ -582,7 +635,7 @@ export async function runFrontierPass(
   model: ModelSource | null,
   toolOptions: ToolOptions | undefined,
   investigationId: string,
-  options: { limit: number; maxTurns: number; maxToolCalls: number; actor: string; signal?: AbortSignal | undefined },
+  options: { limit: number; maxTurns: number; maxToolCalls: number; actor: string; signal?: AbortSignal | undefined; gate?: (() => Promise<void>) | undefined },
 ): Promise<FrontierRun> {
   const result = await revisitOpenQuestions({
     store,
@@ -594,6 +647,7 @@ export async function runFrontierPass(
     toolOptions,
     actor: options.actor,
     signal: options.signal,
+    gate: options.gate,
   });
   const subjects = result.targets.length > 0 ? result.targets : ["none"];
   for (const subjectId of subjects) {

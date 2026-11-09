@@ -229,7 +229,8 @@ describe("agent workforce", () => {
     };
     const result = await investigate({ store, model, investigationId, subjectId: claimId, depth: 1, maxTurns: 8, maxToolCalls: 4 });
     expect(result.convergences).toHaveLength(1);
-    expect(result.convergences[0]).toMatchObject({ label: "Harbor Station", branches: ["Trace the shipment.", "Find the receiving log."] });
+    expect(result.convergences[0]).toMatchObject({ label: "Harbor Station" });
+    expect([...result.convergences[0]!.branches].sort()).toEqual(["Find the receiving log.", "Trace the shipment."]);
     expect(result.convergences[0]?.hypothesisId).toBeTruthy();
     const dossier = store.readInvestigation(investigationId)!;
     const recorded = dossier.hypotheses.find((item) => item.author === "burrow" && item.kind === "finding");

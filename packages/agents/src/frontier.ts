@@ -37,6 +37,8 @@ export async function revisitOpenQuestions(input: {
   /** "frontier" for scheduled runs, "analyst" when a person pressed the button. */
   actor?: string | undefined;
   signal?: AbortSignal | undefined;
+  /** Awaited before every model call; lets a campaign be paused and resumed without losing its lanes. */
+  gate?: (() => Promise<void>) | undefined;
 }): Promise<FrontierRun> {
   const dossier = input.store.readInvestigation(input.investigationId);
   if (!dossier) throw new Error("Investigation not found.");
@@ -165,6 +167,7 @@ export async function revisitOpenQuestions(input: {
       maxToolCalls: input.maxToolCalls ?? 8,
       toolOptions: input.toolOptions,
       signal: input.signal,
+    gate: input.gate,
     });
     run.traces.push(...burrow.traces);
     spentTurns += burrow.traces.reduce((sum, trace) => sum + trace.turns, 0);

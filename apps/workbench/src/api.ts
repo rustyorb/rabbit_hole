@@ -95,6 +95,8 @@ export type ActiveCampaign = {
   startedAt: string;
   steps: number;
   stopping: boolean;
+  paused: boolean;
+  pausedAt: string | null;
 };
 
 async function fail(response: Response): Promise<never> {
@@ -358,6 +360,12 @@ export const api = {
 
   async stopCampaign(id: string): Promise<ActiveCampaign> {
     const response = await fetch(`/api/campaigns/${id}/stop`, { method: "POST" });
+    if (!response.ok) return fail(response);
+    return response.json() as Promise<ActiveCampaign>;
+  },
+
+  async pauseCampaign(id: string, action: "pause" | "resume"): Promise<ActiveCampaign> {
+    const response = await fetch(`/api/campaigns/${id}/${action}`, { method: "POST" });
     if (!response.ok) return fail(response);
     return response.json() as Promise<ActiveCampaign>;
   },

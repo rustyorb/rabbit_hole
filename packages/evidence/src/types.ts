@@ -158,6 +158,10 @@ export type CampaignBranch = {
   criterion: "met" | "unmet" | "unknown";
   nextActions: string[];
   taskIds: string[];
+  /** Expected information gain the branch was ranked by (relevance, novelty, gain); absent on older records. */
+  gain?: { relevance: number; novelty: number; gain: number } | null;
+  /** Why the branch was not run, when it was not. */
+  skipReason?: string | null;
 };
 
 export type AgentCampaign = {

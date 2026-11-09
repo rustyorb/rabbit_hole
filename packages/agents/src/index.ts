@@ -16,3 +16,5 @@ export type { AgentTrace } from "./run.js";
 export { CONTRACT_VERSION } from "./contract.js";
 export type { AgentRole, Finding, PlannedTask } from "./contract.js";
 export type { ToolOptions } from "./tools.js";
+export { rankTasks, scoreTask, allocateTurns, gainTerms } from "./prioritize.js";
+export type { GainScore, GainContext, GainOptions, RankedTask, SkippedTask } from "./prioritize.js";

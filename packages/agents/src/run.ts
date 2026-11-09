@@ -12,6 +12,8 @@ export type BudgetMeter = {
   maxToolCalls: number;
   /** When aborted, the agent stops before its next model call and records why. */
   signal?: AbortSignal | undefined;
+  /** Awaited before every model call; a paused campaign resolves it only when resumed. */
+  gate?: (() => Promise<void>) | undefined;
 };
 
 export type AgentTrace = {
@@ -72,6 +74,7 @@ export async function runAgent(options: {
   }
 
   while (trace.turns < input.budget.maxTurns && input.budget.turns < input.budget.maxTurns) {
+    if (input.budget.gate) await input.budget.gate();
     if (input.budget.signal?.aborted) {
       trace.status = "stopped";
       trace.uncertainty = `Terminated by ${typeof input.budget.signal.reason === "string" ? input.budget.signal.reason : "the analyst"} before turn ${trace.turns + 1}. Observations so far stay on the ledger.`;

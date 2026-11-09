@@ -2203,12 +2203,29 @@ function AgentsView({
         <ul className="campaigns">
           {activeCampaigns.map((campaign) => (
             <li key={campaign.id}>
-              <span className={`badge ${campaign.stopping ? "pending" : "auto"}`}>{campaign.stopping ? "stopping" : "running"}</span>
+              <span className={`badge ${campaign.stopping ? "pending" : campaign.paused ? "hypothetical" : "auto"}`}>
+                {campaign.stopping ? "stopping" : campaign.paused ? "paused" : "running"}
+              </span>
               <span className="kind">{campaign.kind}</span>
               <span>{clip(subjectLabel(campaign.subjectId), 80)}</span>
               <span className="muted small">
                 {campaign.steps} step{campaign.steps === 1 ? "" : "s"} since {campaign.startedAt.slice(11, 19)}
+                {campaign.pausedAt ? ` · paused ${campaign.pausedAt.slice(11, 19)}` : ""}
               </span>
+              {!campaign.stopping && (
+                <button
+                  type="button"
+                  title="Lanes finish the call in flight, then wait before their next model call. Resume continues with the same budget."
+                  onClick={() => {
+                    api
+                      .pauseCampaign(campaign.id, campaign.paused ? "resume" : "pause")
+                      .then((next) => setActiveCampaigns((current) => current.map((item) => (item.id === next.id ? next : item))))
+                      .catch(() => undefined);
+                  }}
+                >
+                  {campaign.paused ? "Resume" : "Pause"}
+                </button>
+              )}
               {!campaign.stopping && (
                 <button
                   type="button"
@@ -2424,9 +2441,15 @@ function AgentsView({
                       <tr key={`${campaign.id}-${index}`}>
                         <td>
                           <span className="kind">{branch.role}</span> {clip(branch.objective, 90)}
+                          {branch.gain ? (
+                            <div className="muted small" title="Expected information gain: relevance to the subject × novelty against what the ledger already holds">
+                              gain {branch.gain.gain} · relevance {branch.gain.relevance} · novelty {branch.gain.novelty}
+                            </div>
+                          ) : null}
                         </td>
                         <td>
                           <em>{branch.status}</em>
+                          {branch.skipReason ? <div className="muted small">{branch.skipReason}</div> : null}
                         </td>
                         <td className="muted">
                           {branch.depth} step{branch.depth === 1 ? "" : "s"} · {branch.turns} turns · {branch.toolCalls} tools

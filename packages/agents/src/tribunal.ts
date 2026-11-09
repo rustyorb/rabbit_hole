@@ -32,6 +32,8 @@ export async function conveneTribunal(input: {
   maxToolCalls?: number | undefined;
   toolOptions?: ToolOptions | undefined;
   signal?: AbortSignal | undefined;
+  /** Awaited before every model call; lets a campaign be paused and resumed without losing its lanes. */
+  gate?: (() => Promise<void>) | undefined;
 }): Promise<TribunalResult> {
   const dossier = input.store.readInvestigation(input.investigationId);
   if (!dossier) throw new Error("Investigation not found.");
@@ -61,7 +63,7 @@ export async function conveneTribunal(input: {
   const adjudicatorTurns = Math.max(2, Math.floor(maxTurns / 4));
   const panelTurns = Math.max(2, Math.floor((maxTurns - adjudicatorTurns) / panel.length));
   const panelTools = Math.max(1, Math.floor(maxToolCalls / panel.length));
-  const lane = (turns: number, tools: number): BudgetMeter => ({ turns: 0, toolCalls: 0, maxTurns: turns, maxToolCalls: tools, signal: input.signal });
+  const lane = (turns: number, tools: number): BudgetMeter => ({ turns: 0, toolCalls: 0, maxTurns: turns, maxToolCalls: tools, signal: input.signal, gate: input.gate });
 
   const seats = isRouter(input.model) ? input.model.panel(panel) : panel.map((role) => ({ role, model: resolveModel(input.model, role) }));
   const traces = await Promise.all(

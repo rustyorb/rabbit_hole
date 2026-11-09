@@ -1,4 +1,5 @@
 import type { Dossier, EvidenceStore } from "@rabbit-hole/evidence";
+import { allocateTurns, rankTasks, scoreTask, type GainContext, type GainOptions, type GainScore } from "./prioritize.js";
 import type { ModelSource } from "./router.js";
 import { runAgent, type AgentTrace, type BudgetMeter } from "./run.js";
 import type { ToolOptions } from "./tools.js";
@@ -34,6 +35,10 @@ export type BranchOutcome = {
   criterion: "met" | "unmet" | "unknown";
   nextActions: string[];
   taskIds: string[];
+  /** Expected information gain the branch was ranked by; null for the fallback task. */
+  gain: GainScore | null;
+  /** Why the branch was not run, when it was not. */
+  skipReason: string | null;
 };
 
 export type BurrowResult = {
@@ -58,6 +63,10 @@ export async function investigate(input: {
   maxToolCalls?: number | undefined;
   toolOptions?: ToolOptions | undefined;
   signal?: AbortSignal | undefined;
+  /** Awaited before every model call; lets a campaign be paused and resumed without losing its lanes. */
+  gate?: (() => Promise<void>) | undefined;
+  /** Relevance / novelty thresholds for information-gain prioritization. */
+  gain?: GainOptions | undefined;
 }): Promise<BurrowResult> {
   const dossier = input.store.readInvestigation(input.investigationId);
   if (!dossier) throw new Error("Investigation not found.");
@@ -73,6 +82,7 @@ export async function investigate(input: {
     maxTurns: input.maxTurns ?? 8,
     maxToolCalls: input.maxToolCalls ?? 6,
     signal: input.signal,
+    gate: input.gate,
   };
   const context = [
     `Investigation: ${dossier.investigation.title}`,
@@ -96,31 +106,47 @@ export async function investigate(input: {
 
   const tasks = plan.tasks.length > 0 ? plan.tasks : [{ role: "investigator" as const, objective: `Investigate: ${subject}`, done: null }];
   const depth = Math.max(1, input.depth ?? 2);
-  const branchTasks = tasks.slice(0, 3);
-  const branchBudget = (max: number): BudgetMeter => ({
-    turns: 0,
-    toolCalls: 0,
-    maxTurns: Math.max(2, Math.floor(max / branchTasks.length)),
-    maxToolCalls: Math.max(2, Math.floor((input.maxToolCalls ?? 8) / branchTasks.length)),
-    signal: input.signal,
-  });
-  const branches: { objective: string; traces: AgentTrace[] }[] = [];
+
+  // Information-gain prioritization: the planner proposes, the ledger decides what is worth the
+  // budget. Off-subject or already-held tasks are skipped with the reason on the ledger, and the
+  // remaining branches share turns in proportion to their expected gain.
+  const gainContext: GainContext = {
+    subject: [subject, ...dossier.artifacts.map((item) => item.title), ...dossier.entities.map((item) => item.name)].join(" "),
+    held: [...dossier.claims.map((item) => item.text), ...dossier.hypotheses.map((item) => item.text)],
+    openQuestions: dossier.openQuestions.map((question) => question.text),
+  };
+  const prioritized = rankTasks(tasks, gainContext, { limit: 3, ...input.gain });
   const outcomes: BranchOutcome[] = [];
+  for (const item of prioritized.skipped) {
+    const role = item.task.role === "adjudicator" || item.task.role === "planner" ? "investigator" : item.task.role;
+    outcomes.push({ ...branchOutcome(item.task, role, [], "skipped"), gain: item.score, skipReason: item.reason });
+  }
+  safeStep(input, plan.taskId, "agent.prioritize", [
+    ...prioritized.ranked.map((item) => `#${item.rank} gain ${item.score.gain} (relevance ${item.score.relevance}, novelty ${item.score.novelty}): ${item.task.objective.slice(0, 80)}`),
+    ...prioritized.skipped.map((item) => `skipped (${item.reason}): ${item.task.objective.slice(0, 80)}`),
+  ].join(" | ") || "No tasks to rank.");
+
+  const branchTasks = prioritized.ranked;
+  const remainingTurns = Math.max(0, budget.maxTurns - budget.turns);
+  const turnShares = allocateTurns(remainingTurns, branchTasks.map((item) => item.score.gain));
+  const toolShares = allocateTurns(input.maxToolCalls ?? 8, branchTasks.map((item) => item.score.gain), 2);
+  const branches: { objective: string; traces: AgentTrace[] }[] = [];
   await Promise.all(
-    branchTasks.map(async (task) => {
+    branchTasks.map(async (item, index) => {
+      const task = item.task;
       const role = task.role === "adjudicator" || task.role === "planner" ? "investigator" : task.role;
       if (budget.turns >= budget.maxTurns) {
-        outcomes.push(branchOutcome(task, role, [], "skipped"));
+        outcomes.push({ ...branchOutcome(task, role, [], "skipped"), gain: item.score, skipReason: "turn budget already spent by the planner" });
         return;
       }
-      const lane = branchBudget(budget.maxTurns - budget.turns);
+      const lane: BudgetMeter = { turns: 0, toolCalls: 0, maxTurns: turnShares[index]!, maxToolCalls: toolShares[index]!, signal: input.signal, gate: input.gate };
       const laneTraces: AgentTrace[] = [];
-      await recurseInvestigator(input.store, input.model, input.investigationId, role, task.objective, context, lane, depth, laneTraces, input.toolOptions);
+      await recurseInvestigator(input.store, input.model, input.investigationId, role, task.objective, context, lane, depth, laneTraces, input.toolOptions, gainContext, input.gain);
       budget.turns += lane.turns;
       budget.toolCalls += lane.toolCalls;
       traces.push(...laneTraces);
       branches.push({ objective: task.objective, traces: laneTraces });
-      outcomes.push(branchOutcome(task, role, laneTraces, null));
+      outcomes.push({ ...branchOutcome(task, role, laneTraces, null), gain: item.score, skipReason: null });
     }),
   );
 
@@ -198,7 +224,17 @@ export function branchOutcome(
     criterion,
     nextActions: last?.nextActions ?? [],
     taskIds: laneTraces.map((trace) => trace.taskId),
+    gain: null,
+    skipReason: forced === "skipped" ? "budget spent" : null,
   };
+}
+
+function safeStep(input: { store: EvidenceStore; investigationId: string }, taskId: string, kind: string, summary: string): void {
+  try {
+    input.store.recordAgentStep({ investigationId: input.investigationId, taskId, role: "planner", kind, summary: summary.slice(0, 600), model: "ledger" });
+  } catch {
+    // The ledger refused; the decision still shapes the run and is returned in the outcomes.
+  }
 }
 
 /**
@@ -248,6 +284,8 @@ async function recurseInvestigator(
   depthLeft: number,
   traces: AgentTrace[],
   toolOptions?: ToolOptions,
+  gainContext?: GainContext,
+  gainOptions?: GainOptions,
 ): Promise<void> {
   if (budget.turns >= budget.maxTurns || depthLeft <= 0 || budget.signal?.aborted) return;
   const trace = await runAgent({
@@ -261,8 +299,26 @@ async function recurseInvestigator(
     toolOptions,
   });
   traces.push(trace);
-  const followUp = trace.nextActions[0];
-  if (!followUp || depthLeft <= 1 || budget.turns >= budget.maxTurns) return;
+  if (trace.nextActions.length === 0 || depthLeft <= 1 || budget.turns >= budget.maxTurns) return;
+
+  // The follow-up is the highest-gain next action, not the first one the model listed. What the
+  // branch just found counts as held now, so a follow-up that only restates it is not pursued.
+  let followUp: string | undefined = trace.nextActions[0];
+  if (gainContext) {
+    const held = [...gainContext.held, ...trace.findings.map((finding) => finding.text)];
+    const ranked = rankTasks(
+      trace.nextActions.map((action) => ({ objective: action, done: null })),
+      { ...gainContext, held },
+      { ...gainOptions, limit: 1 },
+    );
+    followUp = ranked.ranked[0]?.task.objective;
+    const summary = followUp
+      ? `follow-up gain ${ranked.ranked[0]!.score.gain}: ${followUp.slice(0, 80)}${ranked.skipped.length > 0 ? ` | not pursued: ${ranked.skipped.map((item) => `${item.task.objective.slice(0, 50)} (${item.reason})`).join("; ")}` : ""}`
+      : `no follow-up pursued: ${ranked.skipped.map((item) => `${item.task.objective.slice(0, 50)} (${item.reason})`).join("; ")}`;
+    safeStep({ store, investigationId }, trace.taskId, "agent.prioritize", summary);
+    if (!followUp) return;
+  }
+  if (!followUp) return;
   await recurseInvestigator(
     store,
     model,
@@ -274,5 +330,7 @@ async function recurseInvestigator(
     depthLeft - 1,
     traces,
     toolOptions,
+    gainContext,
+    gainOptions,
   );
 }
