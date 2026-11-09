@@ -5,4 +5,8 @@ export { extractDateMentions, type DateMention } from "./dates.js";
 export { extractGeoPoints, type GeoPoint } from "./geo.js";
 export { extractTabular, parseDelimited, detectDelimiter, type TabularResult } from "./tabular.js";
 export { extractCode, codeLanguage, isCodeFilename, type CodeResult } from "./code.js";
+export { distanceKm, clusterPoints, centroidOf, measuredPairs, formatKm } from "./spatial.js";
+export type { Located, SpatialCluster, MeasuredPair } from "./spatial.js";
+export { daysBetween, findGaps, laneBySource, laneDivergences, dateDisagreements } from "./temporal.js";
+export type { Dated, TemporalGap, TemporalLane, LaneDivergence, DateDisagreement } from "./temporal.js";
 export type { Extraction, EntityKind, Span } from "./extract.js";

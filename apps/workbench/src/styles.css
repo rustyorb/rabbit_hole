@@ -171,7 +171,32 @@ button { cursor: pointer; }
 .campaign-traces .branch-child { margin-left: 18px; border-left: 2px solid var(--line); padding-left: 10px; }
 .campaign-traces li { display: grid; grid-template-columns: 100px 80px 70px 1fr; gap: 8px; padding: 6px 0; font-size: 13px; border-bottom: 1px solid var(--line); }
 
-.map-canvas { width: 100%; max-width: 720px; border: 1px solid var(--line); margin-bottom: 16px; }
+.map-canvas { width: 100%; max-width: 720px; border: 1px solid var(--line); margin-bottom: 8px; }
+.map-controls { display: flex; flex-wrap: wrap; gap: 14px; align-items: end; margin: 0 0 12px; font-size: 12px; }
+.map-controls label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
+.map-controls label:has(input[type="checkbox"]) { flex-direction: row; align-items: center; }
+.map-controls input:not([type="checkbox"]), .map-controls select { width: 90px; }
+.map-panels { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 12px; }
+.map-panels h2 { font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin: 0 0 6px; }
+.measure-list { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.measure-list > li { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.measure-list ul { list-style: none; margin: 4px 0 0 12px; padding: 0; }
+.measure-list button { background: none; border: none; color: inherit; cursor: pointer; padding: 0; text-align: left; }
+.measure-list button:hover, .measure-list button.active { color: var(--amber); }
+.timeline li.gap { grid-template-columns: 110px 1fr; font-style: italic; padding: 4px 0 4px 16px; border-bottom: none; }
+.timeline li.uncertain time { color: var(--amber); opacity: 0.8; }
+.timeline button.link { font-size: 11px; color: var(--amber); letter-spacing: 0.06em; text-transform: uppercase; }
+.temporal-findings { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin: 0 0 16px; padding: 12px; border: 1px solid var(--line); }
+.temporal-findings h2 { font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin: 0 0 6px; }
+.temporal-findings ul { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.temporal-findings li { padding: 4px 0; }
+.lanes { display: grid; gap: 18px; }
+.lane h2 { font-size: 13px; margin: 0 0 6px; }
+.lab-matrix { margin: 0 0 20px; }
+.lab-matrix table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.lab-matrix th, .lab-matrix td { text-align: left; vertical-align: top; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.lab-matrix th { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.lab-matrix button.link { display: block; background: none; border: none; color: var(--amber); cursor: pointer; padding: 0; text-align: left; }
 .lab-row { margin-bottom: 24px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
 .lab-row textarea { width: 100%; margin-top: 6px; }
 

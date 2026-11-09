@@ -10,12 +10,12 @@ Scored against `rabbithole_project_overview.md`. Update when capabilities land.
 | TRIBUNAL | 8 | 62 | verified live: parallel lanes, adjudicator contradictions recorded on ledger, numeric-conflict rule |
 | ECHO cross-memory | 8 | 72 | global search API + UI; derived cross-investigation echoes (shared bytes / names / propositions) with status disagreement, dossier section, `compare` command |
 | FRONTIER monitoring | 8 | 58 | watches, per-investigation schedule, change detection, missing-source fetch, echoes in briefings, execution contract on the ledger (auto/ask fetch+burrow, authorized hosts, turns/pass), research-opportunity ranking with novelty penalty, pending decisions |
-| Command center views | 14 | 60 | +ledger cap control, honest model health, graph analytics/diff, echoes, contract + opportunities + pending decisions in Agents monitor, `changed`/`compare` commands |
+| Command center views | 14 | 70 | +ledger cap control, honest model health, graph analytics/diff, echoes, contract + opportunities + pending decisions in Agents monitor, `changed`/`compare` commands; Map: graticule, proximity clusters, measured distances (haversine), year filter, per-point dating with uncertainty; Timeline: per-source lanes, missing intervals, non-overlapping sources, one-subject-several-dates, uncertain filter, sync to graph; Hypothesis Lab: evidence matrix (support, contested support, falsifiable, rivals sharing claims), Examine → live tribunal (verified) |
 | Agent fabric | 10 | 64 | model probe, JSON dialect parser, per-lane budgets, raw-output audit on parse failure, abort signals through every lane, active-campaign monitor |
 | Provenance / ledger | 12 | 87 | +budget_raised event, contradiction author, derived numeric conflicts, claim locators derived from anchors |
 | Semantic / hybrid search | 10 | 62 | BM25 over stemmed tokens + character-trigram resemblance (`packages/evidence/src/rank.ts`); every hit carries score, matched terms, and an explicit match grade (exact / lexical / semantic) so resemblance is never shown as a verified hit; global ECHO search merges by score; UI badges per hit. Missing: vector embeddings, cross-language neighbours, graph/temporal/geo-constrained queries |
 
-**Weighted total:** ~**49.6 → 70%** (gate **85%**).
+**Weighted total:** **64.1%** = Σ(weight × score) / 100 (gate **85%**). Earlier headline figures were not recomputed from the table; this one is.
 
 **Rule:** no “done” below **85%** weighted total. Update this table when slices land.
 

@@ -50,8 +50,10 @@ export function extractDateMentions(text: string): DateMention[] {
   }
   for (const match of text.matchAll(/\b(19|20)\d{2}\b/g)) {
     const year = match[0];
-    if (found.some((item) => item.start === (match.index ?? 0))) continue;
-    found.push({ raw: year, sortKey: `${year}-01-01`, precision: "year", start: match.index ?? 0 });
+    const at = match.index ?? 0;
+    // A year inside an already-captured full date is the same mention, not a second one.
+    if (found.some((item) => at >= item.start && at < item.start + item.raw.length)) continue;
+    found.push({ raw: year, sortKey: `${year}-01-01`, precision: "year", start: at });
   }
   found.sort((a, b) => a.sortKey.localeCompare(b.sortKey) || a.start - b.start);
   return dedupeMentions(found);

@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { api, type ActiveCampaign, type BurrowResult } from "./api";
 import { samples } from "./samples";
 import { edgesOnPath, shortestPath } from "./graph-path";
-import { buildMapPoints, projectToCanvas } from "./map";
-import { buildTimeline, selectionFromTimeline } from "./timeline";
+import { analyzeMap, buildMapPoints, filterByYears, frameFor, graticule, projectPoint } from "./map";
+import { analyzeTimeline, buildTimeline, selectionFromTimeline } from "./timeline";
+import { formatKm } from "@rabbit-hole/ingest";
 import type { AsOf, Claim, Dossier, GlobalSearchHit, GraphDiff, Investigation, SearchHit, Selection, ViewId } from "./types";
 
 const emptyAsOf: AsOf = { recordedAt: "", validTime: "" };
@@ -565,6 +566,21 @@ export function App() {
                 })
                 .catch((error: unknown) => setStatus(message(error)));
             }}
+            onExamine={(claimId) => {
+              setView("agents");
+              setStatus("Tribunal is examining the hypothesis through its supporting claim.");
+              api
+                .tribunal(dossier.investigation.id, claimId)
+                .then((result) => {
+                  setDossier(result.dossier);
+                  setStatus(tribunalStatus(result));
+                })
+                .catch((error: unknown) => setStatus(message(error)));
+            }}
+            onSelect={(selection) => {
+              setSelection(selection);
+              setView("inspector");
+            }}
           />
         ) : view === "timeline" ? (
           <TimelineView
@@ -574,6 +590,13 @@ export function App() {
               if (next) {
                 setSelection(next);
                 setView("inspector");
+              }
+            }}
+            onGraph={(event) => {
+              const next = selectionFromTimeline(event);
+              if (next) {
+                setSelection(next);
+                setView("graph");
               }
             }}
           />
@@ -1379,37 +1402,154 @@ function MapView({
   dossier: Dossier;
   onSelect: (kind: "artifact" | "claim", id: string) => void;
 }) {
-  const points = useMemo(() => buildMapPoints(dossier), [dossier]);
-  const projected = useMemo(() => projectToCanvas(points, 720, 360), [points]);
+  const all = useMemo(() => buildMapPoints(dossier), [dossier]);
+  const [fromYear, setFromYear] = useState("");
+  const [toYear, setToYear] = useState("");
+  const [includeUndated, setIncludeUndated] = useState(true);
+  const [radiusKm, setRadiusKm] = useState(50);
+  const [focus, setFocus] = useState<string | null>(null);
+  const points = useMemo(
+    () => filterByYears(all, fromYear ? Number(fromYear) : null, toYear ? Number(toYear) : null, includeUndated),
+    [all, fromYear, toYear, includeUndated],
+  );
+  const analysis = useMemo(() => analyzeMap(points, radiusKm), [points, radiusKm]);
+  const frame = useMemo(() => frameFor(points, 720, 360), [points]);
+  const grid = useMemo(() => graticule(frame), [frame]);
+  const projected = useMemo(() => points.map((point) => projectPoint(point, frame)), [points, frame]);
+  const centroids = useMemo(
+    () => analysis.clusters.filter((cluster) => cluster.members.length > 1).map((cluster) => ({ ...cluster, ...projectPoint(cluster.centroid, frame) })),
+    [analysis, frame],
+  );
+  const focused = focus ? analysis.pairs.find((pair) => `${pair.a.id}|${pair.b.id}` === focus) ?? null : null;
+  const undated = all.filter((point) => !point.when).length;
   return (
     <article className="dossier">
       <header>
         <p className="kicker">Geographic</p>
         <h1>{dossier.investigation.title}</h1>
-        <p className="muted">Coordinates extracted from text. This is not verified ground truth.</p>
+        <p className="muted">
+          Coordinates extracted from text; nothing here is verified ground truth. Distances are measured, clusters are proximity only.
+          Proximity is never a relationship.
+        </p>
       </header>
-      {points.length === 0 ? (
-        <p className="muted">No coordinates found in claims or artifacts yet.</p>
+      {all.length === 0 ? (
+        <p className="muted">No coordinates found in claims or artifacts yet. Decimal pairs (51.5074, -0.1278) and DMS notation are recognised.</p>
       ) : (
         <>
+          <form className="map-controls" onSubmit={(event) => event.preventDefault()}>
+            <label>
+              From year
+              <input value={fromYear} onChange={(event) => setFromYear(event.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="any" inputMode="numeric" />
+            </label>
+            <label>
+              To year
+              <input value={toYear} onChange={(event) => setToYear(event.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="any" inputMode="numeric" />
+            </label>
+            <label>
+              <input type="checkbox" checked={includeUndated} onChange={(event) => setIncludeUndated(event.target.checked)} />
+              Include undated ({undated})
+            </label>
+            <label>
+              Cluster radius
+              <select value={radiusKm} onChange={(event) => setRadiusKm(Number(event.target.value))}>
+                {[1, 5, 25, 50, 100, 250, 500].map((km) => (
+                  <option key={km} value={km}>
+                    {km} km
+                  </option>
+                ))}
+              </select>
+            </label>
+            <span className="muted">
+              {points.length} of {all.length} points · {analysis.clusters.length} clusters
+            </span>
+          </form>
           <svg className="map-canvas" viewBox="0 0 720 360" role="img" aria-label="Coordinate plot">
             <rect width="720" height="360" fill="var(--panel)" />
+            {grid.lons.map((lon) => {
+              const { x } = projectPoint({ lat: frame.minLat, lon }, frame);
+              return (
+                <g key={`lon-${lon}`}>
+                  <line x1={x} y1={frame.pad} x2={x} y2={360 - frame.pad} stroke="var(--line)" strokeDasharray="2 4" />
+                  <text x={x} y={354} fontSize="9" textAnchor="middle" fill="var(--muted)">{lon}°</text>
+                </g>
+              );
+            })}
+            {grid.lats.map((lat) => {
+              const { y } = projectPoint({ lat, lon: frame.minLon }, frame);
+              return (
+                <g key={`lat-${lat}`}>
+                  <line x1={frame.pad} y1={y} x2={720 - frame.pad} y2={y} stroke="var(--line)" strokeDasharray="2 4" />
+                  <text x={4} y={y + 3} fontSize="9" fill="var(--muted)">{lat}°</text>
+                </g>
+              );
+            })}
+            {centroids.map((cluster) => (
+              <g key={cluster.id}>
+                <circle cx={cluster.x} cy={cluster.y} r={10 + Math.min(24, cluster.members.length * 3)} fill="var(--amber)" fillOpacity="0.12" stroke="var(--amber)" strokeOpacity="0.5" />
+                <text x={cluster.x} y={cluster.y - 14 - Math.min(24, cluster.members.length * 3)} fontSize="10" textAnchor="middle" fill="var(--amber)">
+                  {cluster.members.length} · r {formatKm(cluster.radiusKm)}
+                </text>
+              </g>
+            ))}
+            {focused && (() => {
+              const a = projectPoint(focused.a, frame);
+              const b = projectPoint(focused.b, frame);
+              return (
+                <g>
+                  <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="var(--amber)" strokeWidth="1.5" />
+                  <text x={(a.x + b.x) / 2} y={(a.y + b.y) / 2 - 6} fontSize="10" textAnchor="middle" fill="var(--amber)">
+                    {formatKm(focused.km)} measured
+                  </text>
+                </g>
+              );
+            })()}
             {projected.map((point) => (
-              <g key={point.id}>
-                <circle cx={point.x} cy={point.y} r={6} fill="var(--amber)" />
-                <title>{point.label}</title>
+              <g key={point.id} onClick={() => onSelect(point.sourceKind, point.sourceId)} style={{ cursor: "pointer" }}>
+                <circle cx={point.x} cy={point.y} r={5} fill={point.whenUncertain ? "none" : "var(--amber)"} stroke="var(--amber)" strokeWidth="1.5" />
+                <title>
+                  {point.label} · {point.sourceLabel} · {point.when ?? "undated"}{point.whenUncertain ? " (time uncertain)" : ""}
+                </title>
               </g>
             ))}
           </svg>
-          <ul>
-            {points.map((point) => (
-              <li key={point.id}>
-                <button type="button" onClick={() => onSelect(point.sourceKind, point.sourceId)}>
-                  {point.lat.toFixed(4)}, {point.lon.toFixed(4)} — {point.label}
-                </button>
-              </li>
-            ))}
-          </ul>
+          <p className="muted">Filled: dated to a day or month. Hollow: year-only or undated. Click a point to open its source.</p>
+          <section className="map-panels">
+            <div>
+              <h2>Measured distances</h2>
+              {analysis.pairs.length === 0 && <p className="muted">Two or more points are needed to measure.</p>}
+              <ul className="measure-list">
+                {analysis.pairs.map((pair) => {
+                  const key = `${pair.a.id}|${pair.b.id}`;
+                  return (
+                    <li key={key}>
+                      <button type="button" className={focus === key ? "active" : ""} onClick={() => setFocus(focus === key ? null : key)}>
+                        <strong>{formatKm(pair.km)}</strong> {pair.a.label} ↔ {pair.b.label}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+            <div>
+              <h2>Clusters</h2>
+              <ul className="measure-list">
+                {analysis.clusters.map((cluster) => (
+                  <li key={cluster.id}>
+                    <strong>{cluster.members.length}</strong> within {formatKm(cluster.radiusKm)} of {cluster.centroid.lat.toFixed(3)}, {cluster.centroid.lon.toFixed(3)}
+                    <ul>
+                      {cluster.members.map((point) => (
+                        <li key={point.id}>
+                          <button type="button" onClick={() => onSelect(point.sourceKind, point.sourceId)}>
+                            {point.label} — {clip(point.sourceLabel, 70)} <span className="muted">{point.when ?? "undated"}</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </section>
         </>
       )}
     </article>
@@ -1419,18 +1559,73 @@ function MapView({
 function HypothesisLabView({
   dossier,
   onSave,
+  onExamine,
+  onSelect,
 }: {
   dossier: Dossier;
   onSave: (hypothesisId: string, falsificationCriteria: string, supportClaimIds: string[]) => void;
+  onExamine: (claimId: string) => void;
+  onSelect: (selection: Selection) => void;
 }) {
+  const matrix = useMemo(() => hypothesisMatrix(dossier), [dossier]);
   return (
     <article className="dossier">
       <header>
         <p className="kicker">Hypothesis laboratory</p>
         <h1>{dossier.investigation.title}</h1>
-        <p className="muted">Competing explanations stay separate from claims until evidence warrants promotion.</p>
+        <p className="muted">
+          Competing explanations stay separate from claims until evidence warrants promotion. Support is what the analyst attached; the
+          ledger does not promote it.
+        </p>
       </header>
       {dossier.hypotheses.length === 0 && <p className="muted">No hypotheses yet. Agents or inference findings will file them.</p>}
+      {matrix.rows.length > 0 && (
+        <section className="lab-matrix">
+          <h2>Evidence matrix</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>Hypothesis</th>
+                <th>Support</th>
+                <th>Contested support</th>
+                <th>Falsifiable</th>
+                <th>Shares claims with</th>
+                <th>Adversarial</th>
+              </tr>
+            </thead>
+            <tbody>
+              {matrix.rows.map((row) => (
+                <tr key={row.id}>
+                  <td>{clip(row.text, 90)}</td>
+                  <td>
+                    {row.support.length === 0 ? <span className="muted">none</span> : row.support.map((claim) => (
+                      <button key={claim.id} type="button" className="link" onClick={() => onSelect({ kind: "claim", id: claim.id })}>
+                        {clip(claim.text, 40)}
+                      </button>
+                    ))}
+                  </td>
+                  <td>{row.contested.length ? <span className="badge contested">{row.contested.length}</span> : <span className="muted">0</span>}</td>
+                  <td>{row.falsifiable ? "yes" : <span className="badge hypothetical">no criteria</span>}</td>
+                  <td>{row.rivals.length ? row.rivals.map((rival) => clip(rival, 36)).join("; ") : <span className="muted">—</span>}</td>
+                  <td>
+                    {row.examined ? <span className="badge">tribunal held</span> : null}
+                    {row.support[0] ? (
+                      <button type="button" onClick={() => onExamine(row.support[0]!.id)}>
+                        Examine
+                      </button>
+                    ) : (
+                      <span className="muted">attach a claim first</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="muted">
+            Two hypotheses sharing a supporting claim compete for the same evidence; a contested support claim weakens whichever leans on it.
+          </p>
+        </section>
+      )}
       <ul>
         {dossier.hypotheses.map((item) => (
           <HypothesisLabRow key={item.id} hypothesis={item} claims={dossier.claims} onSave={onSave} />
@@ -1450,6 +1645,28 @@ function HypothesisLabView({
       </section>
     </article>
   );
+}
+
+function hypothesisMatrix(dossier: Dossier) {
+  const claimById = new Map(dossier.claims.map((claim) => [claim.id, claim]));
+  const examinedClaims = new Set(dossier.agentCampaigns.filter((campaign) => campaign.kind === "tribunal").map((campaign) => campaign.subjectId));
+  const rows = dossier.hypotheses.map((hypothesis) => {
+    const support = hypothesis.supportClaimIds.map((id) => claimById.get(id)).filter((claim): claim is Claim => Boolean(claim));
+    const contested = support.filter((claim) => claim.epistemic.status === "contested" || claim.epistemic.contradictingClaimIds.length > 0);
+    const rivals = dossier.hypotheses
+      .filter((other) => other.id !== hypothesis.id && other.supportClaimIds.some((id) => hypothesis.supportClaimIds.includes(id)))
+      .map((other) => other.text);
+    return {
+      id: hypothesis.id,
+      text: hypothesis.text,
+      support,
+      contested,
+      falsifiable: hypothesis.falsificationCriteria.trim().length > 0,
+      rivals,
+      examined: support.some((claim) => examinedClaims.has(claim.id)),
+    };
+  });
+  return { rows };
 }
 
 function HypothesisLabRow({
@@ -1499,36 +1716,150 @@ function HypothesisLabRow({
 function TimelineView({
   dossier,
   onSelect,
+  onGraph,
 }: {
   dossier: Dossier;
   onSelect: (event: ReturnType<typeof buildTimeline>[number]) => void;
+  onGraph: (event: ReturnType<typeof buildTimeline>[number]) => void;
 }) {
   const events = useMemo(() => buildTimeline(dossier), [dossier]);
+  const [mode, setMode] = useState<"merged" | "lanes">("merged");
+  const [gapDays, setGapDays] = useState(365);
+  const [onlyUncertain, setOnlyUncertain] = useState(false);
+  const analysis = useMemo(() => analyzeTimeline(events, gapDays), [events, gapDays]);
+  const gapAfter = useMemo(() => new Map(analysis.gaps.map((gap) => [gap.beforeId, gap])), [analysis]);
+  const shown = onlyUncertain ? events.filter((event) => event.uncertain) : events;
+
+  const row = (event: (typeof events)[number]) => (
+    <li key={event.id} className={event.uncertain ? "uncertain" : ""}>
+      <time dateTime={event.sortKey}>
+        {event.precision === "year" ? event.sortKey.slice(0, 4) : event.precision === "month" ? event.sortKey.slice(0, 7) : event.sortKey.slice(0, 10)}
+      </time>
+      <strong>
+        {event.label}
+        {event.uncertain && <span className="badge hypothetical"> {event.precision}-only</span>}
+      </strong>
+      <span className="badge">{event.sourceKind}</span>
+      <button type="button" onClick={() => onSelect(event)} disabled={event.sourceKind === "investigation"}>
+        {clip(event.excerpt, 120)}
+      </button>
+      {event.sourceKind !== "investigation" && (
+        <button type="button" className="link" onClick={() => onGraph(event)} title="Select this in the graph">
+          graph
+        </button>
+      )}
+    </li>
+  );
+
   return (
     <article className="dossier">
       <header>
         <p className="kicker">Temporal</p>
         <h1>{dossier.investigation.title}</h1>
-        <p className="muted">Dates from valid-time fields and text. Year-only mentions are marked uncertain.</p>
+        <p className="muted">
+          Dates from valid-time fields and text. Year-only mentions are uncertain. Gaps are silence in the record, not proof nothing happened.
+        </p>
       </header>
-      <section>
-        {events.length === 0 && <p className="muted">No dated events yet.</p>}
+      <form className="map-controls" onSubmit={(event) => event.preventDefault()}>
+        <label>
+          View
+          <select value={mode} onChange={(event) => setMode(event.target.value as "merged" | "lanes")}>
+            <option value="merged">Merged</option>
+            <option value="lanes">By source (compare)</option>
+          </select>
+        </label>
+        <label>
+          Gap threshold
+          <select value={gapDays} onChange={(event) => setGapDays(Number(event.target.value))}>
+            {[30, 90, 180, 365, 730, 1825].map((days) => (
+              <option key={days} value={days}>
+                {days >= 365 ? `${Math.round(days / 365)} y` : `${days} d`}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <input type="checkbox" checked={onlyUncertain} onChange={(event) => setOnlyUncertain(event.target.checked)} />
+          Uncertain only ({analysis.uncertain.length})
+        </label>
+        <span className="muted">
+          {events.length} events · {analysis.lanes.length} sources · {analysis.gaps.length} gaps
+        </span>
+      </form>
+
+      {(analysis.gaps.length > 0 || analysis.divergences.length > 0 || analysis.disagreements.length > 0) && (
+        <section className="temporal-findings">
+          {analysis.disagreements.length > 0 && (
+            <div>
+              <h2>One subject, several dates</h2>
+              <ul>
+                {analysis.disagreements.map((item) => (
+                  <li key={item.subject}>
+                    <strong>{clip(item.subject, 90)}</strong>
+                    <span className="muted"> {item.dates.map((d) => `${d.sortKey.slice(0, 4)} (${clip(d.sourceLabel, 30)})`).join(" vs ")}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {analysis.gaps.length > 0 && (
+            <div>
+              <h2>Missing intervals</h2>
+              <ul>
+                {analysis.gaps.map((gap) => (
+                  <li key={`${gap.beforeId}-${gap.afterId}`}>
+                    <strong>{gap.days.toLocaleString("en-US")} days</strong>
+                    <span className="muted"> {gap.from} → {gap.to}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {analysis.divergences.length > 0 && (
+            <div>
+              <h2>Sources that never overlap</h2>
+              <ul>
+                {analysis.divergences.map((item) => (
+                  <li key={`${item.a.sourceId}-${item.b.sourceId}`}>
+                    <strong>{clip(item.a.sourceLabel, 40)}</strong> ends {item.a.last < item.b.first ? item.a.last : item.b.last};{" "}
+                    <strong>{clip(item.a.last < item.b.first ? item.b.sourceLabel : item.a.sourceLabel, 40)}</strong> begins{" "}
+                    {item.a.last < item.b.first ? item.b.first : item.a.first}
+                    <span className="muted"> · {item.separationDays.toLocaleString("en-US")} days apart</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </section>
+      )}
+
+      {events.length === 0 && <p className="muted">No dated events yet.</p>}
+      {mode === "merged" ? (
         <ol className="timeline">
-          {events.map((event) => (
-            <li key={event.id}>
-              <time dateTime={event.sortKey}>{event.sortKey.slice(0, 10)}</time>
-              <strong>
-                {event.label}
-                {event.uncertain && <span className="badge hypothetical"> uncertain</span>}
-              </strong>
-              <span className="badge">{event.sourceKind}</span>
-              <button type="button" onClick={() => onSelect(event)} disabled={event.sourceKind === "investigation"}>
-                {clip(event.excerpt, 120)}
-              </button>
-            </li>
+          {shown.map((event) => (
+            <Fragment key={event.id}>
+              {row(event)}
+              {gapAfter.has(event.id) && (
+                <li className="gap">
+                  <time />
+                  <span className="muted">— {gapAfter.get(event.id)!.days.toLocaleString("en-US")} days with nothing on the record —</span>
+                </li>
+              )}
+            </Fragment>
           ))}
         </ol>
-      </section>
+      ) : (
+        <section className="lanes">
+          {analysis.lanes.map((lane) => (
+            <div key={lane.sourceId} className="lane">
+              <h2>
+                {clip(lane.sourceLabel, 60)} <span className="muted">{lane.first} → {lane.last}</span>
+              </h2>
+              <ol className="timeline">{lane.events.filter((event) => !onlyUncertain || event.uncertain).map((event) => row(event))}</ol>
+            </div>
+          ))}
+        </section>
+      )}
     </article>
   );
 }
