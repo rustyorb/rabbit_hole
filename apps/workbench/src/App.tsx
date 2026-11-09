@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "./api";
 import { samples } from "./samples";
+import { edgesOnPath, shortestPath } from "./graph-path";
 import { buildMapPoints, projectToCanvas } from "./map";
 import { buildTimeline, selectionFromTimeline } from "./timeline";
 import type { AsOf, Claim, Dossier, GlobalSearchHit, Investigation, SearchHit, Selection, ViewId } from "./types";
@@ -19,6 +20,7 @@ export function App() {
   const [draft, setDraft] = useState("");
   const [draftTitle, setDraftTitle] = useState("");
   const [draftUrl, setDraftUrl] = useState("");
+  const [draftUrls, setDraftUrls] = useState("");
   const [dragging, setDragging] = useState(false);
 
   async function loadInvestigations(selectId?: string) {
@@ -141,6 +143,51 @@ export function App() {
       setStatus("Open questions are claims still contested, contradicted, hypothetical, or unmerged.");
       return;
     }
+    if (lower === "agents") return setView("agents");
+    if (lower === "frontier" && currentId) {
+      setView("agents");
+      setStatus("Frontier is revisiting watches and open questions.");
+      api
+        .frontier(currentId)
+        .then((result) => {
+          setDossier(result.dossier);
+          setStatus(`Frontier revisited ${result.targets.length} targets.`);
+        })
+        .catch((error: unknown) => setStatus(message(error)));
+      return;
+    }
+    if (lower === "trace" && selection?.kind === "claim" && dossier) {
+      const claim = dossier.claims.find((item) => item.id === selection.id);
+      if (claim) {
+        setSelection({ kind: "artifact", id: claim.artifactId });
+        setView("inspector");
+        setStatus("Jumped to the anchor artifact for this claim.");
+      }
+      return;
+    }
+    if (lower === "secondary") {
+      setView("search");
+      setCommand("status:source_documented");
+      setStatus("Showing claims that stop at a single documented source.");
+      return;
+    }
+    if (lower.startsWith("burrow ") && currentId && dossier) {
+      const query = trimmed.slice(7).trim().toLowerCase();
+      const claim = dossier.claims.find((item) => item.text.toLowerCase().includes(query));
+      if (!claim) {
+        setStatus("No claim matched that burrow query.");
+        return;
+      }
+      setView("agents");
+      api
+        .burrow(currentId, claim.id)
+        .then((result) => {
+          setDossier(result.dossier);
+          setStatus(`Burrow finished on “${claim.text.slice(0, 60)}…”.`);
+        })
+        .catch((error: unknown) => setStatus(message(error)));
+      return;
+    }
     if (lower.startsWith("rename ") && currentId) {
       const title = trimmed.slice(7).trim();
       const updated = await api.retitle(currentId, title);
@@ -172,7 +219,7 @@ export function App() {
           <input
             id="command"
             value={command}
-            placeholder="graph, inspector, dossier, search, new <title>, rename <title>"
+            placeholder="graph, trace, burrow <phrase>, frontier, agents, secondary, new <title>"
             onChange={(event) => setCommand(event.target.value)}
           />
         </form>
@@ -286,8 +333,37 @@ export function App() {
             value={draftUrl}
             onChange={(event) => setDraftUrl(event.target.value)}
           />
+          <textarea
+            aria-label="URL batch"
+            placeholder="One URL per line (compound DROP, max 12)"
+            value={draftUrls}
+            onChange={(event) => setDraftUrls(event.target.value)}
+            rows={3}
+          />
           <div className="drop-actions">
             <button type="submit">File fragment</button>
+            <button
+              type="button"
+              disabled={!draftUrls.trim() || !currentId}
+              onClick={() => {
+                if (!currentId) return;
+                const urls = draftUrls
+                  .split(/\n+/)
+                  .map((line) => line.trim())
+                  .filter(Boolean);
+                api
+                  .dropUrls(currentId, urls, asOf.validTime || null)
+                  .then((next) => {
+                    setDossier(next);
+                    setView("inspector");
+                    setDraftUrls("");
+                    setStatus(`Preserved ${urls.length} URL snapshots.`);
+                  })
+                  .catch((error: unknown) => setStatus(message(error)));
+              }}
+            >
+              Fetch URL batch
+            </button>
             <button
               type="button"
               disabled={!draftUrl.trim() || !currentId}
@@ -838,11 +914,15 @@ function GraphView({
   onSelect: (selection: Selection) => void;
 }) {
   const [kinds, setKinds] = useState({ artifact: true, claim: true, entity: true });
+  const [pathAnchor, setPathAnchor] = useState<string | null>(null);
+  const [pathNodes, setPathNodes] = useState<string[] | null>(null);
   const nodes = dossier.graph.nodes.filter((node) => kinds[node.kind]);
   const visible = new Set(nodes.map((node) => node.id));
   const layout = useMemo(() => place(nodes), [nodes]);
+  const pathEdgeIds = useMemo(() => (pathNodes ? edgesOnPath(dossier, pathNodes) : new Set<string>()), [dossier, pathNodes]);
   return (
     <div className="graph-scroll">
+      <p className="muted">Click a node, then another to highlight a shortest path. Click the same node to clear.</p>
       <div className="graph-filters">
         {(["artifact", "claim", "entity"] as const).map((kind) => (
           <label key={kind}>
@@ -862,11 +942,12 @@ function GraphView({
           const to = layout.positions.get(edge.to);
           if (!from || !to) return null;
           const active = selection && (selection.id === edge.from || selection.id === edge.to);
+          const onPath = pathEdgeIds.has(edge.id);
           return (
             <path
               key={edge.id}
               d={edgePath(from, to)}
-              className={`edge ${edge.kind === "contradicts" ? "contradicts" : edge.kind === "same_as" ? "same_as" : active ? "active" : ""}`}
+              className={`edge ${edge.kind === "contradicts" ? "contradicts" : edge.kind === "same_as" ? "same_as" : onPath ? "path" : active ? "active" : ""}`}
             />
           );
         })}
@@ -875,7 +956,26 @@ function GraphView({
           if (!box) return null;
           const active = selection?.id === node.id;
           return (
-            <g key={node.id} transform={`translate(${box.x} ${box.y})`} onClick={() => onSelect({ kind: node.kind, id: node.id })}>
+            <g
+              key={node.id}
+              transform={`translate(${box.x} ${box.y})`}
+              onClick={() => {
+                if (!pathAnchor) {
+                  setPathAnchor(node.id);
+                  setPathNodes(null);
+                  onSelect({ kind: node.kind, id: node.id });
+                  return;
+                }
+                if (pathAnchor === node.id) {
+                  setPathAnchor(null);
+                  setPathNodes(null);
+                  return;
+                }
+                const path = shortestPath(dossier, pathAnchor, node.id);
+                setPathNodes(path);
+                onSelect({ kind: node.kind, id: node.id });
+              }}
+            >
               <rect width={box.w} height={box.h} rx="2" className={`node ${node.kind}${active ? " active" : ""}`} />
               <text x="12" y="22" className="node-kind">
                 {node.kind}

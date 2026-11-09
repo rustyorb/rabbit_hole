@@ -229,6 +229,20 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
     if (contentType.includes("application/json")) {
       const body = await readJson(c.req.raw);
       const url = typeof body["url"] === "string" ? body["url"].trim() : "";
+      const urlList = Array.isArray(body["urls"])
+        ? body["urls"].filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        : [];
+      if (urlList.length > 0) {
+        const validFrom = typeof body["validFrom"] === "string" && body["validFrom"] ? body["validFrom"] : null;
+        const results = [];
+        let dossier = store.readInvestigation(investigationId);
+        for (const entry of urlList.slice(0, 12)) {
+          const result = await ingestFromUrl(store, investigationId, entry.trim(), validFrom, toolOptions?.allowPrivateFetch ?? false);
+          results.push(result);
+          dossier = citeMentionedTitles(store, investigationId, result.artifactId, result.text) ?? dossier;
+        }
+        return c.json({ results, dossier }, 201);
+      }
       if (url) {
         const validFrom = typeof body["validFrom"] === "string" && body["validFrom"] ? body["validFrom"] : null;
         const result = await ingestFromUrl(store, investigationId, url, validFrom, toolOptions?.allowPrivateFetch ?? false);

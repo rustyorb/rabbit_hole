@@ -108,6 +108,17 @@ describe("ledger api", () => {
     expect(during.artifacts.map((artifact) => artifact.title)).toEqual(["Log"]);
   });
 
+  test("global search spans investigations", async () => {
+    const application = app();
+    const a = (await (await postJson(application, "/api/investigations", { title: "One" })).json()) as { id: string };
+    const b = (await (await postJson(application, "/api/investigations", { title: "Two" })).json()) as { id: string };
+    await postJson(application, `/api/investigations/${a.id}/drop`, { title: "A", text: "UniqueAlphaToken in memo." });
+    await postJson(application, `/api/investigations/${b.id}/drop`, { title: "B", text: "Other material." });
+    const response = await application.request("/api/search?q=UniqueAlphaToken");
+    const hits = (await response.json()) as { investigationTitle: string }[];
+    expect(hits.some((hit) => hit.investigationTitle === "One")).toBe(true);
+  });
+
   test("unknown investigation is a 404", async () => {
     const application = app();
     const response = await application.request("/api/investigations/missing");

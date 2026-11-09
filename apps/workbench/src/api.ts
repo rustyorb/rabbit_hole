@@ -146,6 +146,17 @@ export const api = {
     return response.json() as Promise<Dossier>;
   },
 
+  async dropUrls(id: string, urls: string[], validFrom: string | null): Promise<Dossier> {
+    const response = await fetch(`/api/investigations/${id}/drop`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ urls, validFrom }),
+    });
+    if (!response.ok) return fail(response);
+    const body = (await response.json()) as { dossier: Dossier };
+    return body.dossier;
+  },
+
   async dropUrl(id: string, url: string, validFrom: string | null): Promise<Dossier> {
     const response = await fetch(`/api/investigations/${id}/drop`, {
       method: "POST",
