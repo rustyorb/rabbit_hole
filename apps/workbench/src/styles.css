@@ -192,6 +192,15 @@ button { cursor: pointer; }
 .temporal-findings li { padding: 4px 0; }
 .lanes { display: grid; gap: 18px; }
 .lane h2 { font-size: 13px; margin: 0 0 6px; }
+.intake { margin: 0 0 14px; border: 1px solid var(--line); }
+.intake-toggle { display: flex; gap: 12px; align-items: center; width: 100%; background: none; border: none; color: inherit; cursor: pointer; padding: 8px 10px; text-align: left; font-size: 12px; }
+.intake-toggle .kicker { margin: 0; }
+.intake-toggle > .muted:last-child { margin-left: auto; }
+.intake-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; padding: 0 10px 10px; font-size: 12.5px; }
+.intake-grid h3 { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin: 0 0 4px; }
+.intake-grid ul { list-style: none; margin: 0; padding: 0; }
+.intake-grid li { padding: 3px 0; }
+.intake-grid button.link { background: none; border: none; color: var(--amber); cursor: pointer; padding: 0; font: inherit; }
 .lab-matrix { margin: 0 0 20px; }
 .lab-matrix table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .lab-matrix th, .lab-matrix td { text-align: left; vertical-align: top; padding: 6px 8px; border-bottom: 1px solid var(--line); }

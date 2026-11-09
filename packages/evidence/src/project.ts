@@ -112,6 +112,14 @@ export function locatorFor(artifact: { text: string | null; mediaType: string } 
   let line = 1;
   for (let index = 0; index < start; index += 1) if (artifact.text.charCodeAt(index) === 10) line += 1;
   if (artifact.mediaType === "text/csv" || artifact.mediaType === "text/tab-separated-values") return `row ${line}`;
+  if (artifact.mediaType === "application/json") {
+    // Structured records are one leaf per line, `$.path = value`; the path is the locator.
+    const lineStart = artifact.text.lastIndexOf("\n", start - 1) + 1;
+    const lineEnd = artifact.text.indexOf("\n", start);
+    const content = artifact.text.slice(lineStart, lineEnd < 0 ? undefined : lineEnd);
+    const path = content.split(" = ")[0];
+    if (path?.startsWith("$")) return `path ${path}`;
+  }
   return `line ${line}`;
 }
 

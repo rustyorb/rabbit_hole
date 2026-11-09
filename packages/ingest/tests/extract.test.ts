@@ -33,6 +33,15 @@ describe("extractText", () => {
     expect(byClaim[1]).not.toContain("Harbor Station");
   });
 
+  test("sentence-leading words are not part of a name", () => {
+    const extraction = extractText("The Paris office denied it. See Harbor Station for details. The Kite relay failed. In Northline Instruments we trust.");
+    const names = extraction.entities.filter((entity) => entity.kind === "name").map((entity) => entity.text);
+    expect(names).toEqual(["Harbor Station", "Northline Instruments"]);
+    for (const entity of extraction.entities) {
+      expect("The Paris office denied it. See Harbor Station for details. The Kite relay failed. In Northline Instruments we trust.".slice(entity.start, entity.end)).toBe(entity.text);
+    }
+  });
+
   test("a long line without a period still becomes a claim", () => {
     const line = "Harbor Station recorded the relay arrival without closing punctuation here";
     const extraction = extractText(line);

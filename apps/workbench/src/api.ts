@@ -1,4 +1,4 @@
-import type { AsOf, Dossier, GraphDiff, Investigation, SearchHit } from "./types";
+import type { AsOf, Dossier, GraphDiff, IntakeReport, Investigation, SearchHit } from "./types";
 
 export type AgentTrace = {
   taskId: string;
@@ -236,6 +236,12 @@ export const api = {
     if (!response.ok) return fail(response);
     const body = (await response.json()) as { dossier: Dossier };
     return body.dossier;
+  },
+
+  async intake(id: string, artifactId: string): Promise<IntakeReport> {
+    const response = await fetch(`/api/investigations/${id}/artifacts/${artifactId}/intake`);
+    if (!response.ok) return fail(response);
+    return (await response.json()) as IntakeReport;
   },
 
   async health(): Promise<{ ok: boolean; model: string | null; reachable: boolean; detail: string }> {

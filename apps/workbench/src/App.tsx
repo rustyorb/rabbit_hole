@@ -5,7 +5,7 @@ import { edgesOnPath, shortestPath } from "./graph-path";
 import { analyzeMap, buildMapPoints, filterByYears, frameFor, graticule, projectPoint } from "./map";
 import { analyzeTimeline, buildTimeline, selectionFromTimeline } from "./timeline";
 import { formatKm } from "@rabbit-hole/ingest";
-import type { AsOf, Claim, Dossier, GlobalSearchHit, GraphDiff, Investigation, SearchHit, Selection, ViewId } from "./types";
+import type { AsOf, Claim, Dossier, GlobalSearchHit, GraphDiff, IntakeReport, Investigation, SearchHit, Selection, ViewId } from "./types";
 
 const emptyAsOf: AsOf = { recordedAt: "", validTime: "" };
 
@@ -1005,6 +1005,7 @@ function Inspector({
                 </p>
               ) : null}
             </header>
+            <IntakePanel investigationId={dossier.investigation.id} artifactId={artifact.id} eventCount={dossier.eventCount} onSelect={onSelect} />
             {artifact.mediaType.startsWith("image/") && (
               <img src={`/api/artifacts/${artifact.id}/content`} alt={artifact.title} />
             )}
@@ -1018,6 +1019,122 @@ function Inspector({
           <p className="muted">Select a fragment.</p>
         )}
       </div>
+    </section>
+  );
+}
+
+function IntakePanel({
+  investigationId,
+  artifactId,
+  eventCount,
+  onSelect,
+}: {
+  investigationId: string;
+  artifactId: string;
+  eventCount: number;
+  onSelect: (selection: Selection) => void;
+}) {
+  const [report, setReport] = useState<IntakeReport | null>(null);
+  const [open, setOpen] = useState(true);
+  useEffect(() => {
+    let live = true;
+    api
+      .intake(investigationId, artifactId)
+      .then((next) => {
+        if (live) setReport(next);
+      })
+      .catch(() => {
+        if (live) setReport(null);
+      });
+    return () => {
+      live = false;
+    };
+  }, [investigationId, artifactId, eventCount]);
+  if (!report) return null;
+  const { submitted, known, unfamiliar, opportunities, quality } = report;
+  return (
+    <section className="intake">
+      <button type="button" className="intake-toggle" onClick={() => setOpen((current) => !current)}>
+        <span className="kicker">Intake</span>
+        <span className="muted">
+          {submitted.claims} claims · {submitted.entities} names · {submitted.anchored} anchored ({submitted.anchoring}) ·{" "}
+          {known.repeatedEntities.length} known · {unfamiliar.newEntities.length} new · {opportunities.length} leads
+        </span>
+        <span className="muted">{open ? "−" : "+"}</span>
+      </button>
+      {open && (
+        <div className="intake-grid">
+          <div>
+            <h3>Quality</h3>
+            <ul>
+              {quality.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          </div>
+          <div>
+            <h3>Already known</h3>
+            {known.repeatedEntities.length === 0 && known.echoes.length === 0 && known.cites.length === 0 && <p className="muted">Nothing here was on the ledger before.</p>}
+            <ul>
+              {known.repeatedEntities.map((item) => (
+                <li key={item.name}>
+                  {item.name} <span className="muted">in {item.artifactIds.length} other fragment{item.artifactIds.length === 1 ? "" : "s"}</span>
+                </li>
+              ))}
+              {known.cites.map((item) => (
+                <li key={item.artifactId}>
+                  cites{" "}
+                  <button type="button" className="link" onClick={() => onSelect({ kind: "artifact", id: item.artifactId })}>
+                    {item.title}
+                  </button>
+                </li>
+              ))}
+              {known.echoes.slice(0, 8).map((echo) => (
+                <li key={`${echo.kind}-${echo.label}-${echo.otherInvestigationId}`}>
+                  <span className="badge">echo</span> {clip(echo.label, 50)} <span className="muted">also in {echo.otherInvestigationTitle}</span>
+                  {echo.disagreement && (
+                    <span className="badge contested">
+                      {echo.disagreement.here} here, {echo.disagreement.there} there
+                    </span>
+                  )}
+                </li>
+              ))}
+              {known.echoes.length > 8 && (
+                <li className="muted">+{known.echoes.length - 8} more echoes; see the dossier.</li>
+              )}
+            </ul>
+          </div>
+          <div>
+            <h3>Unfamiliar</h3>
+            {unfamiliar.newEntities.length === 0 && <p className="muted">No new names.</p>}
+            <ul>
+              {unfamiliar.newEntities.map((item) => (
+                <li key={item.id}>
+                  <button type="button" className="link" onClick={() => onSelect({ kind: "entity", id: item.id })}>
+                    {item.name}
+                  </button>{" "}
+                  <span className="muted">{item.kind}</span>
+                </li>
+              ))}
+            </ul>
+            {unfamiliar.unsupportedClaims > 0 && (
+              <p className="muted">{unfamiliar.unsupportedClaims} claims rest on this fragment alone.</p>
+            )}
+          </div>
+          <div>
+            <h3>Entry points</h3>
+            {opportunities.length === 0 && <p className="muted">No open question touches this fragment yet.</p>}
+            <ul>
+              {opportunities.map((question) => (
+                <li key={question.id}>
+                  <span className="badge hypothetical">{question.kind.replace("_", " ")}</span> {clip(question.text, 110)}
+                  <span className="muted"> — {question.resolution}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

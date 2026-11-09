@@ -239,6 +239,31 @@ export type WatchTarget = {
   recordedAt: string;
 };
 
+export type IntakeReport = {
+  artifactId: string;
+  submitted: {
+    title: string;
+    mediaType: string;
+    byteLength: number;
+    claims: number;
+    entities: number;
+    anchored: number;
+    anchoring: "line" | "row" | "path" | "none";
+    duplicate: boolean;
+  };
+  known: {
+    repeatedEntities: { name: string; artifactIds: string[] }[];
+    echoes: Echo[];
+    cites: { artifactId: string; title: string }[];
+  };
+  unfamiliar: {
+    newEntities: { id: string; name: string; kind: string }[];
+    unsupportedClaims: number;
+  };
+  opportunities: OpenQuestion[];
+  quality: string[];
+};
+
 export type GlobalSearchHit = SearchHit & {
   investigationId: string;
   investigationTitle: string;

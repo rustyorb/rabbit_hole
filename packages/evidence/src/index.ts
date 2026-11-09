@@ -5,6 +5,8 @@ export type { GraphDiff } from "./graph.js";
 export { openStore, EvidenceStore, StoreError } from "./store.js";
 export { rankOpportunities } from "./project.js";
 export { buildRanker, tokenize, stem, trigrams } from "./rank.js";
+export { intakeReport } from "./intake.js";
+export type { IntakeReport } from "./intake.js";
 export type { MatchGrade, RankedDocument, Ranker } from "./rank.js";
 export { DEFAULT_FRONTIER_POLICY } from "./types.js";
 export type {

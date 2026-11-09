@@ -59,10 +59,22 @@ function findEntities(input: string): Array<Span & { kind: EntityKind }> {
   return unique;
 }
 
+/** Sentence-leading words that capitalise without naming anything: "The Kite", "See Harbor". */
+const LEAD_WORDS = new Set(["The", "A", "An", "In", "On", "At", "By", "For", "From", "See", "This", "That", "These", "Those", "It", "If", "As", "To", "Of", "And", "But", "Or", "When", "Then", "There", "Here"]);
+
 function collect(input: string, pattern: RegExp, kind: EntityKind, found: Array<Span & { kind: EntityKind }>): void {
   for (const match of input.matchAll(pattern)) {
-    const text = match[0];
-    const start = match.index ?? 0;
+    let text = match[0];
+    let start = match.index ?? 0;
+    if (kind === "name") {
+      const words = text.split(/\s+/);
+      while (words.length > 0 && LEAD_WORDS.has(words[0]!)) {
+        start += words[0]!.length + 1;
+        words.shift();
+      }
+      if (words.length < 2) continue;
+      text = words.join(" ");
+    }
     const end = start + text.length;
     if (found.some((item) => start < item.end && end > item.start)) continue;
     found.push({ text, start, end, kind });

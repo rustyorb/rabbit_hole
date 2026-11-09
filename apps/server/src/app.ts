@@ -10,8 +10,21 @@ import {
   type LanguageModel,
   type ToolOptions,
 } from "@rabbit-hole/agents";
-import { StoreError, diffDossiers, type AsOf, type EvidenceStore } from "@rabbit-hole/evidence";
-import { extractCode, extractPdfText, extractTabular, extractText, fetchRemotePage, isCodeFilename, type Extraction } from "@rabbit-hole/ingest";
+import { StoreError, diffDossiers, intakeReport, type AsOf, type EvidenceStore } from "@rabbit-hole/evidence";
+import {
+  extractCode,
+  extractPdfText,
+  extractStructured,
+  extractTabular,
+  extractText,
+  fetchRemotePage,
+  imageMetadata,
+  imageRecordText,
+  isCodeFilename,
+  isImageFile,
+  looksStructured,
+  type Extraction,
+} from "@rabbit-hole/ingest";
 
 type ActiveCampaign = {
   id: string;
@@ -354,7 +367,7 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
         const validFrom = typeof body["validFrom"] === "string" && body["validFrom"] ? body["validFrom"] : null;
         const result = await ingestFromUrl(store, investigationId, url, validFrom, toolOptions?.allowPrivateFetch ?? false);
         const dossier = citeMentionedTitles(store, investigationId, result.artifactId, result.text);
-        return c.json({ result, dossier }, 201);
+        return c.json({ result, dossier, intake: dossier ? intakeReport(dossier, result.artifactId, result.duplicate) : null }, 201);
       }
       const fragments = Array.isArray(body["fragments"]) ? body["fragments"] : [];
       if (fragments.length > 0) {
@@ -400,7 +413,7 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
         extraction: shaped.extraction,
       });
       const dossier = citeMentionedTitles(store, investigationId, result.artifactId, shaped.text);
-      return c.json({ result, dossier }, 201);
+      return c.json({ result, dossier, intake: dossier ? intakeReport(dossier, result.artifactId, result.duplicate) : null }, 201);
     }
 
     const form = await c.req.parseBody();
@@ -417,7 +430,16 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
     }
     const validFrom = typeof form["validFrom"] === "string" && form["validFrom"] ? form["validFrom"] : null;
     const titleField = typeof form["title"] === "string" ? form["title"].trim() : "";
-    const shaped = text ? shapeText(text, file.name, file.type || "text/plain") : null;
+    let shaped = text ? shapeText(text, file.name, file.type || "text/plain") : null;
+    if (!shaped && isImageFile(file.name, file.type)) {
+      const meta = imageMetadata(bytes);
+      const record = imageRecordText(file.name, meta, bytes.length);
+      shaped = {
+        text: record,
+        mediaType: meta ? `image/${meta.format}` : file.type || "application/octet-stream",
+        extraction: { claims: [], entities: [], mentions: [] },
+      };
+    }
     const result = store.ingestDocument({
       investigationId,
       title: titleField || file.name || "Uploaded fragment",
@@ -429,7 +451,15 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
       extraction: shaped?.extraction ?? { claims: [], entities: [], mentions: [] },
     });
     const dossier = citeMentionedTitles(store, investigationId, result.artifactId, shaped?.text ?? null);
-    return c.json({ result, dossier }, 201);
+    return c.json({ result, dossier, intake: dossier ? intakeReport(dossier, result.artifactId, result.duplicate) : null }, 201);
+  });
+
+  app.get("/api/investigations/:id/artifacts/:artifactId/intake", (c) => {
+    const dossier = store.readInvestigation(c.req.param("id"), asOfFrom(c.req.query()));
+    if (!dossier) return c.json({ error: "not_found", message: "Investigation not found." }, 404);
+    const report = intakeReport(dossier, c.req.param("artifactId"));
+    if (!report) return c.json({ error: "not_found", message: "Artifact not found." }, 404);
+    return c.json(report);
   });
 
   app.get("/api/artifacts/:id/content", (c) => {
@@ -592,6 +622,10 @@ function shapeText(text: string, filename: string, mediaType: string): { text: s
   if (name.endsWith(".csv") || type === "text/csv") {
     const table = extractTabular(text);
     return { text: table.text, mediaType: "text/csv", extraction: table.extraction };
+  }
+  if (looksStructured(name, type)) {
+    const structured = extractStructured(text);
+    if (structured.leaves > 0) return { text: structured.text, mediaType: "application/json", extraction: structured.extraction };
   }
   if (isCodeFilename(name)) {
     const code = extractCode(text, name);
