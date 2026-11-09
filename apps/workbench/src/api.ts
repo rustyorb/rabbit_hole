@@ -1,4 +1,4 @@
-import type { AsOf, Dossier, Investigation, SearchHit } from "./types";
+import type { AsOf, Dossier, GraphDiff, Investigation, SearchHit } from "./types";
 
 export type AgentTrace = {
   taskId: string;
@@ -76,6 +76,14 @@ export const api = {
     const response = await fetch(`/api/investigations/${id}${query(asOf)}`);
     if (!response.ok) return fail(response);
     return response.json() as Promise<Dossier>;
+  },
+
+  async graphDiff(id: string, from: string, asOf: AsOf): Promise<GraphDiff> {
+    const params = new URLSearchParams({ from: new Date(from).toISOString() });
+    if (asOf.recordedAt) params.set("to", new Date(asOf.recordedAt).toISOString());
+    const response = await fetch(`/api/investigations/${id}/graph/diff?${params.toString()}`);
+    if (!response.ok) return fail(response);
+    return response.json() as Promise<GraphDiff>;
   },
 
   async search(

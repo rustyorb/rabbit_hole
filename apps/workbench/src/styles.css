@@ -208,6 +208,17 @@ button.link { background: none; border: none; padding: 0; color: var(--blue); te
 .edge.active { stroke: var(--amber); }
 .edge.path { stroke: #6bdcff; stroke-width: 2.5; }
 .edge.contradicts { stroke: var(--red); stroke-dasharray: 4 3; }
+.edge.added { stroke: var(--green); stroke-width: 2; }
+.node.hub { stroke: #6bdcff; stroke-width: 1.5; }
+.node.bridge { stroke: var(--amber); stroke-dasharray: 3 2; }
+.node.isolated { stroke-dasharray: 2 2; opacity: 0.7; }
+.node.added { stroke: var(--green); stroke-width: 2; }
+.node.relabeled { stroke: var(--red); stroke-width: 2; }
+.node.active { stroke: var(--amber); stroke-width: 2.5; stroke-dasharray: none; opacity: 1; }
+.graph-stat { text-transform: none; letter-spacing: 0; margin-left: auto; }
+.graph-diff { padding-top: 0; }
+.graph-diff input { background: var(--panel); color: var(--text); border: 1px solid var(--line); padding: 2px 6px; font: inherit; }
+.graph-relabeled { margin: 0 16px 8px 16px; padding-left: 18px; font-size: 13px; }
 svg g { cursor: pointer; }
 
 .search { padding: 20px 24px; overflow: auto; }

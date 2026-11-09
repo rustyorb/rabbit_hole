@@ -4,7 +4,7 @@ import { samples } from "./samples";
 import { edgesOnPath, shortestPath } from "./graph-path";
 import { buildMapPoints, projectToCanvas } from "./map";
 import { buildTimeline, selectionFromTimeline } from "./timeline";
-import type { AsOf, Claim, Dossier, GlobalSearchHit, Investigation, SearchHit, Selection, ViewId } from "./types";
+import type { AsOf, Claim, Dossier, GlobalSearchHit, GraphDiff, Investigation, SearchHit, Selection, ViewId } from "./types";
 
 const emptyAsOf: AsOf = { recordedAt: "", validTime: "" };
 
@@ -458,6 +458,7 @@ export function App() {
         ) : view === "graph" ? (
           <GraphView
             dossier={dossier}
+            asOf={asOf}
             selection={selection}
             onSelect={(next) => {
               setSelection(next);
@@ -949,20 +950,55 @@ function SourceText({ text, claim }: { text: string; claim: Claim | undefined })
 
 function GraphView({
   dossier,
+  asOf,
   selection,
   onSelect,
 }: {
   dossier: Dossier;
+  asOf: AsOf;
   selection: Selection | null;
   onSelect: (selection: Selection) => void;
 }) {
   const [kinds, setKinds] = useState({ artifact: true, claim: true, entity: true });
   const [pathAnchor, setPathAnchor] = useState<string | null>(null);
   const [pathNodes, setPathNodes] = useState<string[] | null>(null);
+  const [since, setSince] = useState("");
+  const [diff, setDiff] = useState<GraphDiff | null>(null);
+  const [diffNote, setDiffNote] = useState("");
+  const analytics = dossier.graph.analytics;
   const nodes = dossier.graph.nodes.filter((node) => kinds[node.kind]);
   const visible = new Set(nodes.map((node) => node.id));
-  const layout = useMemo(() => place(nodes), [nodes]);
+  const layout = useMemo(() => place(nodes, analytics.components), [nodes, analytics.components]);
   const pathEdgeIds = useMemo(() => (pathNodes ? edgesOnPath(dossier, pathNodes) : new Set<string>()), [dossier, pathNodes]);
+  const hubIds = new Set(analytics.hubs.map((hub) => hub.id));
+  const bridgeIds = new Set(analytics.bridges);
+  const isolatedIds = new Set(analytics.isolated);
+  const addedIds = new Set(diff?.addedNodes.map((node) => node.id) ?? []);
+  const relabeledIds = new Set(diff?.relabeled.map((item) => item.claimId) ?? []);
+  const addedEdgeIds = new Set(diff?.addedEdges.map((edge) => edge.id) ?? []);
+
+  useEffect(() => {
+    setDiff(null);
+    setDiffNote("");
+  }, [dossier.investigation.id]);
+
+  function loadDiff(from: string) {
+    if (!from) {
+      setDiff(null);
+      setDiffNote("");
+      return;
+    }
+    api
+      .graphDiff(dossier.investigation.id, from, asOf)
+      .then((result) => {
+        setDiff(result);
+        setDiffNote(
+          `${result.addedNodes.length} added, ${result.removedNodes.length} removed, ${result.addedEdges.length} new links, ${result.relabeled.length} relabeled since ${new Date(result.from).toLocaleString()}.`,
+        );
+      })
+      .catch((error: Error) => setDiffNote(error.message));
+  }
+
   return (
     <div className="graph-scroll">
       <p className="muted">Click a node, then another to highlight a shortest path. Click the same node to clear.</p>
@@ -977,7 +1013,40 @@ function GraphView({
             {kind}
           </label>
         ))}
+        <span className="graph-stat">
+          {analytics.components.length} cluster{analytics.components.length === 1 ? "" : "s"} · {analytics.hubs.length} hub
+          {analytics.hubs.length === 1 ? "" : "s"} · {analytics.bridges.length} bridge{analytics.bridges.length === 1 ? "" : "s"} ·{" "}
+          {analytics.isolated.length} isolated
+        </span>
       </div>
+      <div className="graph-filters graph-diff">
+        <label>
+          since
+          <input
+            type="datetime-local"
+            value={since}
+            onChange={(event) => {
+              setSince(event.target.value);
+              loadDiff(event.target.value);
+            }}
+          />
+        </label>
+        {diffNote ? <span className="graph-stat">{diffNote}</span> : <span className="graph-stat">Pick a moment to see what changed after it.</span>}
+      </div>
+      {diff && diff.relabeled.length > 0 ? (
+        <ul className="graph-relabeled">
+          {diff.relabeled.map((item) => (
+            <li key={item.claimId}>
+              <button type="button" className="link" onClick={() => onSelect({ kind: "claim", id: item.claimId })}>
+                {clip(item.text, 90)}
+              </button>{" "}
+              <span className="muted">
+                {item.before} → {item.after}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
       <svg width={layout.width} height={layout.height} role="img" aria-label="Evidence graph">
         {dossier.graph.edges.map((edge) => {
           if (!visible.has(edge.from) || !visible.has(edge.to)) return null;
@@ -986,11 +1055,12 @@ function GraphView({
           if (!from || !to) return null;
           const active = selection && (selection.id === edge.from || selection.id === edge.to);
           const onPath = pathEdgeIds.has(edge.id);
+          const added = addedEdgeIds.has(edge.id);
           return (
             <path
               key={edge.id}
               d={edgePath(from, to)}
-              className={`edge ${edge.kind === "contradicts" ? "contradicts" : edge.kind === "same_as" ? "same_as" : onPath ? "path" : active ? "active" : ""}`}
+              className={`edge ${edge.kind === "contradicts" ? "contradicts" : edge.kind === "same_as" ? "same_as" : onPath ? "path" : active ? "active" : added ? "added" : ""}`}
             />
           );
         })}
@@ -998,6 +1068,13 @@ function GraphView({
           const box = layout.positions.get(node.id);
           if (!box) return null;
           const active = selection?.id === node.id;
+          const marks = [
+            hubIds.has(node.id) ? "hub" : null,
+            bridgeIds.has(node.id) ? "bridge" : null,
+            isolatedIds.has(node.id) ? "isolated" : null,
+            addedIds.has(node.id) ? "added" : null,
+            relabeledIds.has(node.id) ? "relabeled" : null,
+          ].filter((mark): mark is string => Boolean(mark));
           return (
             <g
               key={node.id}
@@ -1019,9 +1096,11 @@ function GraphView({
                 onSelect({ kind: node.kind, id: node.id });
               }}
             >
-              <rect width={box.w} height={box.h} rx="2" className={`node ${node.kind}${active ? " active" : ""}`} />
+              <rect width={box.w} height={box.h} rx="2" className={`node ${node.kind}${active ? " active" : ""} ${marks.join(" ")}`} />
               <text x="12" y="22" className="node-kind">
                 {node.kind}
+                {marks.length > 0 ? ` · ${marks.join(" · ")}` : ""}
+                {analytics.degree[node.id] ? ` · ${analytics.degree[node.id]}` : ""}
               </text>
               <text x="12" y="42" className="node-label">
                 {clip(node.label, 32)}
@@ -1140,21 +1219,32 @@ function Badge({ epistemic }: { epistemic: Claim["epistemic"] }) {
   return <span className={`badge ${epistemic.status}`}>{epistemic.status.replaceAll("_", " ")}</span>;
 }
 
-function place(nodes: Dossier["graph"]["nodes"]) {
+function place(nodes: Dossier["graph"]["nodes"], components: { id: string; nodeIds: string[] }[]) {
   const columns = { artifact: 24, claim: 340, entity: 680 };
+  // Cluster rows by connected component so related material sits together; larger components first.
+  const componentOf = new Map<string, number>();
+  components.forEach((component, index) => {
+    for (const nodeId of component.nodeIds) componentOf.set(nodeId, index);
+  });
+  const ordered = [...nodes].sort((a, b) => (componentOf.get(a.id) ?? Infinity) - (componentOf.get(b.id) ?? Infinity));
   const grouped = {
-    artifact: nodes.filter((node) => node.kind === "artifact"),
-    claim: nodes.filter((node) => node.kind === "claim"),
-    entity: nodes.filter((node) => node.kind === "entity"),
+    artifact: ordered.filter((node) => node.kind === "artifact"),
+    claim: ordered.filter((node) => node.kind === "claim"),
+    entity: ordered.filter((node) => node.kind === "entity"),
   };
   const positions = new Map<string, { x: number; y: number; w: number; h: number }>();
   let height = 120;
   for (const kind of ["artifact", "claim", "entity"] as const) {
-    grouped[kind].forEach((node, index) => {
-      const y = 28 + index * 84;
+    let y = 28;
+    let previous: number | undefined;
+    for (const node of grouped[kind]) {
+      const component = componentOf.get(node.id) ?? -1;
+      if (previous !== undefined && component !== previous) y += 28;
+      previous = component;
       positions.set(node.id, { x: columns[kind], y, w: 270, h: 64 });
       height = Math.max(height, y + 100);
-    });
+      y += 84;
+    }
   }
   return { positions, width: 990, height };
 }

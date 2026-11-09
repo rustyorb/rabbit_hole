@@ -123,8 +123,26 @@ export type Dossier = {
   identityMerges: IdentityMerge[];
   openQuestions: OpenQuestion[];
   citation: CitationReport;
-  graph: { nodes: GraphNode[]; edges: GraphEdge[] };
+  graph: { nodes: GraphNode[]; edges: GraphEdge[]; analytics: GraphAnalytics };
   eventCount: number;
+};
+
+export type GraphAnalytics = {
+  components: { id: string; nodeIds: string[] }[];
+  degree: Record<string, number>;
+  isolated: string[];
+  hubs: { id: string; degree: number }[];
+  bridges: string[];
+};
+
+export type GraphDiff = {
+  from: string;
+  to: string | null;
+  addedNodes: GraphNode[];
+  removedNodes: GraphNode[];
+  addedEdges: GraphEdge[];
+  removedEdges: GraphEdge[];
+  relabeled: { claimId: string; text: string; before: string; after: string }[];
 };
 
 export type SearchHit = {
