@@ -160,4 +160,4 @@ export type Hypothesis = {
   recordedAt: string;
 };
 
-export type ViewId = "graph" | "inspector" | "dossier" | "search" | "agents";
+export type ViewId = "graph" | "inspector" | "dossier" | "search" | "agents" | "timeline";

@@ -199,6 +199,9 @@ importers:
 
   apps/workbench:
     dependencies:
+      '@rabbit-hole/ingest':
+        specifier: workspace:*
+        version: link:../../packages/ingest
       react:
         specifier: ^19.1.0
         version: 19.3.1
@@ -206,6 +209,9 @@ importers:
         specifier: ^19.1.0
         version: 19.3.1(react@19.3.1)
     devDependencies:
+      '@types/node':
+        specifier: ^22.15.21
+        version: 22.20.5
       '@types/react':
         specifier: ^19.1.2
         version: 19.3.0

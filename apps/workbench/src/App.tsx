@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "./api";
 import { samples } from "./samples";
+import { buildTimeline, selectionFromTimeline } from "./timeline";
 import type { AsOf, Claim, Dossier, Investigation, SearchHit, Selection, ViewId } from "./types";
 
 const emptyAsOf: AsOf = { recordedAt: "", validTime: "" };
@@ -64,7 +65,7 @@ export function App() {
     function onKey(event: KeyboardEvent) {
       const tag = (event.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      const next: Record<string, ViewId> = { g: "graph", i: "inspector", d: "dossier", s: "search" };
+      const next: Record<string, ViewId> = { g: "graph", i: "inspector", d: "dossier", s: "search", t: "timeline" };
       const viewId = next[event.key.toLowerCase()];
       if (viewId) setView(viewId);
     }
@@ -110,6 +111,7 @@ export function App() {
     if (lower === "inspector" || lower === "i") return setView("inspector");
     if (lower === "dossier" || lower === "d") return setView("dossier");
     if (lower === "search" || lower === "s") return setView("search");
+    if (lower === "timeline" || lower === "t") return setView("timeline");
     if (lower.startsWith("new ")) return createInvestigation(trimmed.slice(4));
     if (lower === "new") return createInvestigation("Untitled investigation");
     if (lower === "export" && currentId) {
@@ -348,6 +350,7 @@ export function App() {
               ["inspector", "Inspector"],
               ["graph", "Graph"],
               ["search", "Search"],
+              ["timeline", "Timeline"],
               ["agents", "Agents"],
             ] as const
           ).map(([id, label]) => (
@@ -415,6 +418,17 @@ export function App() {
                   setStatus("Contradiction recorded. Both claims are now contested.");
                 })
                 .catch((error: unknown) => setStatus(message(error)));
+            }}
+          />
+        ) : view === "timeline" ? (
+          <TimelineView
+            dossier={dossier}
+            onSelect={(event) => {
+              const next = selectionFromTimeline(event);
+              if (next) {
+                setSelection(next);
+                setView("inspector");
+              }
             }}
           />
         ) : view === "agents" ? (
@@ -939,6 +953,43 @@ function clip(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 }
 
+function TimelineView({
+  dossier,
+  onSelect,
+}: {
+  dossier: Dossier;
+  onSelect: (event: ReturnType<typeof buildTimeline>[number]) => void;
+}) {
+  const events = useMemo(() => buildTimeline(dossier), [dossier]);
+  return (
+    <article className="dossier">
+      <header>
+        <p className="kicker">Temporal</p>
+        <h1>{dossier.investigation.title}</h1>
+        <p className="muted">Dates from valid-time fields and text. Year-only mentions are marked uncertain.</p>
+      </header>
+      <section>
+        {events.length === 0 && <p className="muted">No dated events yet.</p>}
+        <ol className="timeline">
+          {events.map((event) => (
+            <li key={event.id}>
+              <time dateTime={event.sortKey}>{event.sortKey.slice(0, 10)}</time>
+              <strong>
+                {event.label}
+                {event.uncertain && <span className="badge hypothetical"> uncertain</span>}
+              </strong>
+              <span className="badge">{event.sourceKind}</span>
+              <button type="button" onClick={() => onSelect(event)} disabled={event.sourceKind === "investigation"}>
+                {clip(event.excerpt, 120)}
+              </button>
+            </li>
+          ))}
+        </ol>
+      </section>
+    </article>
+  );
+}
+
 function AgentsView({
   dossier,
   modelNote,
@@ -953,6 +1004,8 @@ function AgentsView({
   onFrontier: () => void;
 }) {
   const steps = dossier.operations.filter((operation) => operation.kind.startsWith("agent."));
+  const toolSteps = steps.filter((operation) => operation.kind === "agent.tool");
+  const usedBudget = dossier.operations.filter((operation) => operation.kind.startsWith("agent.")).length;
   return (
     <article className="dossier">
       <header>
@@ -960,6 +1013,12 @@ function AgentsView({
         <h1>{dossier.investigation.title}</h1>
         <p className="muted">{modelNote}</p>
       </header>
+      <section>
+        <h2>Operations monitor</h2>
+        <p className="muted">
+          Agent operations {usedBudget} / ledger cap {dossier.investigation.toolCallLimit} · tool calls logged {toolSteps.length}
+        </p>
+      </section>
       <section>
         <h2>Frontier</h2>
         <p className="muted">Revisit up to three open questions with the same tool budget rules.</p>
@@ -1006,11 +1065,12 @@ function AgentsView({
             <li key={campaign.id}>
               <strong>{campaign.kind}</strong>
               <span>{campaign.recordedAt.slice(0, 19).replace("T", " ")} · subject {campaign.subjectId.slice(0, 8)}</span>
-              <ol className="ops">
-                {campaign.traces.map((trace) => (
-                  <li key={trace.taskId}>
+              <ol className="campaign-traces">
+                {campaign.traces.map((trace, index) => (
+                  <li key={trace.taskId} className={index === 0 ? "branch-root" : "branch-child"}>
                     <span>{trace.role}</span>
                     <em>{trace.status}</em>
+                    <span className="muted">tools {trace.toolCalls ?? 0}</span>
                     <span>
                       {trace.findings.map((finding) => `${finding.kind}: ${finding.text}`).join(" | ") || trace.uncertainty || "—"}
                     </span>
