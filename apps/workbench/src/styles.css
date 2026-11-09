@@ -90,8 +90,9 @@ button { cursor: pointer; }
   gap: 12px;
 }
 .rail-head, .drop-actions, .samples { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.drop-actions, .samples { flex-wrap: wrap; justify-content: flex-start; }
 .investigation-list, .dossier ul, .claim-column ul, .search ul { list-style: none; margin: 0; padding: 0; }
-.investigation-list { overflow: auto; max-height: 180px; }
+.investigation-list { overflow: auto; max-height: 38vh; flex: 0 1 auto; }
 .investigation-list button, .dossier li button, .claim-column li button, .search li button {
   width: 100%;
   text-align: left;
