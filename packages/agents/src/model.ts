@@ -110,8 +110,65 @@ export function modelConfigHelp(): string {
     "OPENROUTER_API_KEY (+ OPENROUTER_MODEL)",
     "VENICE_API_KEY (+ VENICE_MODEL)",
     "LMSTUDIO_BASE_URL or LMSTUDIO_MODEL (OpenAI-compatible, default http://127.0.0.1:1234/v1)",
-    "ANTHROPIC_API_KEY, OPENAI_API_KEY, OLLAMA_HOST, or auto-detect LM Studio / Ollama",
+    "ANTHROPIC_API_KEY, OPENAI_API_KEY, OLLAMA_HOST, or auto-detect LM Studio / Ollama.",
+    "Route by task weight with RABBIT_MODEL_LIGHT / RABBIT_MODEL_DEEP / RABBIT_MODEL_PANEL = provider:model (ollama:llama3.2:3b, openrouter:openai/gpt-4o-mini, venice:llama-3.3-70b, lmstudio:<id>, anthropic:<id>, openai:<id>).",
   ].join(" ");
+}
+
+export const MODEL_PROVIDERS = ["ollama", "lmstudio", "openrouter", "venice", "anthropic", "openai", "openai-compat"] as const;
+export type ModelProvider = (typeof MODEL_PROVIDERS)[number];
+
+/**
+ * Builds a model from a lane spec "provider:model" (the model part may itself contain colons, as in
+ * "ollama:llama3.2:3b"). Credentials and hosts come from the same env variables the single-model
+ * path uses, so a spec never carries a secret. Returns null, with a reason, when the provider has no
+ * credentials; a misconfigured lane is reported, never silently replaced by another provider.
+ */
+export function modelFromSpec(spec: string, env: NodeJS.ProcessEnv = process.env): { model: LanguageModel | null; reason: string } {
+  const trimmed = spec.trim();
+  const colon = trimmed.indexOf(":");
+  const provider = (colon < 0 ? trimmed : trimmed.slice(0, colon)).toLowerCase() as ModelProvider;
+  const name = colon < 0 ? "" : trimmed.slice(colon + 1).trim();
+  if (!(MODEL_PROVIDERS as readonly string[]).includes(provider)) {
+    return { model: null, reason: `Unknown provider "${provider}" in "${spec}". Known: ${MODEL_PROVIDERS.join(", ")}.` };
+  }
+  switch (provider) {
+    case "ollama":
+      return { model: ollamaModel(normalizeBaseUrl(env["OLLAMA_HOST"] || "http://127.0.0.1:11434"), name || env["OLLAMA_MODEL"] || "llama3.1"), reason: "" };
+    case "lmstudio":
+      return { model: lmStudioModel({ ...env, LMSTUDIO_MODEL: name || env["LMSTUDIO_MODEL"] || "local-model" }), reason: "" };
+    case "openrouter":
+      if (!env["OPENROUTER_API_KEY"]) return { model: null, reason: `Lane "${spec}" needs OPENROUTER_API_KEY.` };
+      return { model: openRouterModel({ ...env, OPENROUTER_MODEL: name || env["OPENROUTER_MODEL"] }, env["OPENROUTER_API_KEY"]), reason: "" };
+    case "venice":
+      if (!env["VENICE_API_KEY"]) return { model: null, reason: `Lane "${spec}" needs VENICE_API_KEY.` };
+      return { model: veniceModel({ ...env, VENICE_MODEL: name || env["VENICE_MODEL"] }, env["VENICE_API_KEY"]), reason: "" };
+    case "anthropic":
+      if (!env["ANTHROPIC_API_KEY"]) return { model: null, reason: `Lane "${spec}" needs ANTHROPIC_API_KEY.` };
+      return { model: anthropicModel(env["ANTHROPIC_API_KEY"], name || env["ANTHROPIC_MODEL"] || "claude-sonnet-4-5"), reason: "" };
+    case "openai":
+      if (!env["OPENAI_API_KEY"]) return { model: null, reason: `Lane "${spec}" needs OPENAI_API_KEY.` };
+      return {
+        model: openAiCompatibleModel({
+          provider: "openai",
+          apiKey: env["OPENAI_API_KEY"],
+          baseUrl: env["OPENAI_BASE_URL"] || "https://api.openai.com/v1",
+          model: name || env["OPENAI_MODEL"] || "gpt-4.1-mini",
+        }),
+        reason: "",
+      };
+    case "openai-compat":
+      if (!env["OPENAI_BASE_URL"]) return { model: null, reason: `Lane "${spec}" needs OPENAI_BASE_URL.` };
+      return {
+        model: openAiCompatibleModel({
+          provider: "openai-compat",
+          apiKey: env["OPENAI_API_KEY"] || "local",
+          baseUrl: normalizeBaseUrl(env["OPENAI_BASE_URL"]),
+          model: name || env["OPENAI_MODEL"] || "llama3.1",
+        }),
+        reason: "",
+      };
+  }
 }
 
 function openAiCompatibleModel(options: {
@@ -121,7 +178,7 @@ function openAiCompatibleModel(options: {
   model: string;
   headers?: Record<string, string>;
 }): LanguageModel {
-  return {
+  return observed({
     id: `${options.provider}:${options.model}`,
     async probe() {
       try {
@@ -154,13 +211,13 @@ function openAiCompatibleModel(options: {
           messages: [{ role: "system", content: input.system }, ...input.messages],
         }),
       });
-      if (!response.ok) throw new Error(`Model request failed (${response.status}).`);
+      if (!response.ok) throw await requestFailure(response);
       const body = (await response.json()) as { choices?: { message?: { content?: string } }[] };
       const content = body.choices?.[0]?.message?.content;
       if (!content) throw new Error("Model returned an empty completion.");
       return content;
     },
-  };
+  });
 }
 
 function openRouterModel(env: NodeJS.ProcessEnv, apiKey: string): LanguageModel {
@@ -216,7 +273,7 @@ async function detectLmStudio(env: NodeJS.ProcessEnv): Promise<LanguageModel | n
 }
 
 function anthropicModel(apiKey: string, model: string): LanguageModel {
-  return {
+  return observed({
     id: `anthropic:${model}`,
     async complete(input) {
       const response = await fetch("https://api.anthropic.com/v1/messages", {
@@ -234,18 +291,18 @@ function anthropicModel(apiKey: string, model: string): LanguageModel {
           messages: input.messages,
         }),
       });
-      if (!response.ok) throw new Error(`Model request failed (${response.status}).`);
+      if (!response.ok) throw await requestFailure(response);
       const body = (await response.json()) as { content?: { text?: string }[] };
       const content = body.content?.map((block) => block.text ?? "").join("") ?? "";
       if (!content) throw new Error("Model returned an empty completion.");
       return content;
     },
-  };
+  });
 }
 
 function ollamaModel(host: string, model: string): LanguageModel {
   const base = normalizeBaseUrl(host);
-  return {
+  return observed({
     id: `ollama:${model}`,
     async probe() {
       try {
@@ -277,11 +334,63 @@ function ollamaModel(host: string, model: string): LanguageModel {
           messages: [{ role: "system", content: input.system }, ...input.messages],
         }),
       });
-      if (!response.ok) throw new Error(`Model request failed (${response.status}).`);
+      if (!response.ok) throw await requestFailure(response);
       const body = (await response.json()) as { message?: { content?: string } };
       const content = body.message?.content;
       if (!content) throw new Error("Model returned an empty completion.");
       return content;
+    },
+  });
+}
+
+/** The provider's own explanation (an out-of-memory loader, a bad key, a missing model) belongs on the ledger, not just the status code. */
+async function requestFailure(response: Response): Promise<Error> {
+  let detail = "";
+  try {
+    const text = await response.text();
+    try {
+      const body = JSON.parse(text) as { error?: unknown; message?: unknown };
+      const inner = body.error && typeof body.error === "object" ? (body.error as { message?: unknown }).message : body.error ?? body.message;
+      detail = typeof inner === "string" ? inner : text;
+    } catch {
+      detail = text;
+    }
+  } catch {
+    detail = "";
+  }
+  const snippet = detail.replace(/\s+/g, " ").trim().slice(0, 240);
+  return new Error(`Model request failed (${response.status})${snippet ? `: ${snippet}` : "."}`);
+}
+
+/**
+ * A reachability probe that only pings the server said "green" while every completion failed with
+ * an out-of-memory loader. Health must reflect observed outcomes: the model remembers its last
+ * completion result, and a failure more recent than the last success (within ten minutes) is
+ * reported as unreachable with the provider's own reason.
+ */
+function observed(model: LanguageModel): LanguageModel {
+  let lastFailure: { at: number; message: string } | null = null;
+  let lastSuccessAt = 0;
+  const probe = model.probe;
+  return {
+    id: model.id,
+    async probe() {
+      const base = probe ? await probe() : { reachable: true, detail: "Configured (not probed)." };
+      if (!base.reachable) return base;
+      if (lastFailure && lastFailure.at > lastSuccessAt && Date.now() - lastFailure.at < 10 * 60_000) {
+        return { reachable: false, detail: `Last completion at ${new Date(lastFailure.at).toISOString().slice(11, 19)} failed: ${lastFailure.message}` };
+      }
+      return base;
+    },
+    async complete(input) {
+      try {
+        const content = await model.complete(input);
+        lastSuccessAt = Date.now();
+        return content;
+      } catch (error) {
+        lastFailure = { at: Date.now(), message: error instanceof Error ? error.message : String(error) };
+        throw error;
+      }
     },
   };
 }

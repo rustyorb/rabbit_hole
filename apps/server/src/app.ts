@@ -7,7 +7,11 @@ import {
   modelConfigHelp,
   revisitOpenQuestions,
   type FrontierRun,
-  type LanguageModel,
+  type ModelSource,
+  isRouter,
+  runGoldenSet,
+  CONTRACT_VERSION,
+  type GoldenReport,
   type ToolOptions,
 } from "@rabbit-hole/agents";
 import { StoreError, diffDossiers, intakeReport, type AsOf, type EvidenceStore } from "@rabbit-hole/evidence";
@@ -29,13 +33,13 @@ import {
 type ActiveCampaign = {
   id: string;
   investigationId: string;
-  kind: "burrow" | "tribunal" | "frontier";
+  kind: "burrow" | "tribunal" | "frontier" | "evals";
   subjectId: string;
   startedAt: string;
   controller: AbortController;
 };
 
-export function createApp(store: EvidenceStore, options?: { model?: LanguageModel | null; toolOptions?: ToolOptions }): Hono {
+export function createApp(store: EvidenceStore, options?: { model?: ModelSource | null; openScratchStore?: () => EvidenceStore; toolOptions?: ToolOptions }): Hono {
   const model = options?.model ?? null;
   const toolOptions = options?.toolOptions;
   const app = new Hono();
@@ -85,9 +89,40 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
   });
 
   app.get("/api/health", async (c) => {
-    if (!model) return c.json({ ok: true, model: null, reachable: false, detail: "No model configured." });
+    if (!model) return c.json({ ok: true, model: null, reachable: false, detail: "No model configured.", contract: CONTRACT_VERSION, lanes: [], warnings: [] });
+    if (isRouter(model)) {
+      const lanes = await model.probe();
+      const primary = model.pick("investigator");
+      const unreachable = lanes.filter((lane) => !lane.reachable);
+      const detail =
+        unreachable.length === 0
+          ? `${lanes.length} lane${lanes.length === 1 ? "" : "s"} reachable.`
+          : unreachable.map((lane) => `${lane.tier} ${lane.model}: ${lane.detail}`).join(" ");
+      return c.json({ ok: true, model: primary.id, reachable: unreachable.length === 0, detail, contract: CONTRACT_VERSION, lanes, warnings: model.warnings });
+    }
     const probe = model.probe ? await model.probe() : { reachable: true, detail: "Configured (not probed)." };
-    return c.json({ ok: true, model: model.id, reachable: probe.reachable, detail: probe.detail });
+    return c.json({ ok: true, model: model.id, reachable: probe.reachable, detail: probe.detail, contract: CONTRACT_VERSION, lanes: [], warnings: [] });
+  });
+
+  // The golden set. Reports are kept in memory per model id so the Agents view can show the last
+  // measured result for each lane; the scratch ledgers it runs against are thrown away.
+  const goldenReports = new Map<string, GoldenReport>();
+  app.get("/api/evals", (c) => c.json([...goldenReports.values()].sort((a, b) => b.ranAt.localeCompare(a.ranAt))));
+  app.post("/api/evals", async (c) => {
+    if (!model) return c.json({ error: "model_unavailable", message: modelHelp() }, 503);
+    if (!options?.openScratchStore) return c.json({ error: "unsupported", message: "This ledger was started without a scratch store for evaluations." }, 501);
+    const body = await readJson(c.req.raw);
+    const tier = body["tier"] === "deep" ? "deep" : "light";
+    const only = Array.isArray(body["only"]) ? body["only"].filter((item): item is string => typeof item === "string") : undefined;
+    const target = isRouter(model) ? model.pick(tier === "deep" ? "skeptic" : "investigator") : model;
+    const campaign = startCampaign("golden", "evals", target.id);
+    try {
+      const report = await runGoldenSet({ model: target, openScratchStore: options.openScratchStore, only, signal: campaign.controller.signal });
+      goldenReports.set(report.model, report);
+      return c.json(report);
+    } finally {
+      active.delete(campaign.id);
+    }
   });
 
   app.get("/api/search", (c) => {
@@ -503,7 +538,7 @@ function asOfFrom(query: Record<string, string | undefined>): AsOf | undefined {
 /** One Frontier pass with every target recorded as its own campaign, so cooldowns work per subject. */
 export async function runFrontierPass(
   store: EvidenceStore,
-  model: LanguageModel | null,
+  model: ModelSource | null,
   toolOptions: ToolOptions | undefined,
   investigationId: string,
   options: { limit: number; maxTurns: number; maxToolCalls: number; actor: string; signal?: AbortSignal | undefined },
@@ -541,7 +576,7 @@ export async function runFrontierPass(
  */
 export async function runDueFrontiers(
   store: EvidenceStore,
-  model: LanguageModel | null,
+  model: ModelSource | null,
   toolOptions: ToolOptions | undefined,
   now: Date = new Date(),
 ): Promise<string[]> {

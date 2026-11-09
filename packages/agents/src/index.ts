@@ -1,5 +1,9 @@
-export { modelConfigHelp, modelFromEnv, modelFromEnvAsync, scriptedModel } from "./model.js";
-export type { LanguageModel } from "./model.js";
+export { modelConfigHelp, modelFromEnv, modelFromEnvAsync, modelFromSpec, scriptedModel, MODEL_PROVIDERS } from "./model.js";
+export type { LanguageModel, ModelProbe, ModelProvider } from "./model.js";
+export { createRouter, singleLaneRouter, routerFromEnv, roleTier, isRouter, resolveModel } from "./router.js";
+export type { ModelRouter, ModelLane, ModelTier, ModelSource, LaneReport } from "./router.js";
+export { runGoldenSet, GOLDEN_CASE_NAMES } from "./evals.js";
+export type { GoldenReport, GoldenCase } from "./evals.js";
 export { investigate, detectConvergence, branchOutcome } from "./burrow.js";
 export type { BurrowResult, Convergence, BranchOutcome } from "./burrow.js";
 export { conveneTribunal } from "./tribunal.js";
@@ -9,5 +13,6 @@ export type { TribunalResult } from "./tribunal.js";
 export { preserveUrl } from "./tools.js";
 export { runAgent } from "./run.js";
 export type { AgentTrace } from "./run.js";
+export { CONTRACT_VERSION } from "./contract.js";
 export type { AgentRole, Finding, PlannedTask } from "./contract.js";
 export type { ToolOptions } from "./tools.js";

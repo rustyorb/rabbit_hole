@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { StoreError, type EvidenceStore } from "@rabbit-hole/evidence";
-import { parseAgentAction, roleContract, type AgentRole, type Finding, type PlannedTask } from "./contract.js";
+import { CONTRACT_VERSION, parseAgentAction, roleContract, type AgentRole, type Finding, type PlannedTask } from "./contract.js";
 import type { LanguageModel } from "./model.js";
+import { resolveModel, type ModelSource } from "./router.js";
 import { executeTool, type ToolOptions } from "./tools.js";
 
 export type BudgetMeter = {
@@ -17,6 +18,8 @@ export type AgentTrace = {
   taskId: string;
   role: AgentRole;
   model: string;
+  /** Output contract version the role was run under. */
+  contract: string;
   status: "completed" | "stopped" | "failed";
   toolCalls: number;
   turns: number;
@@ -28,9 +31,9 @@ export type AgentTrace = {
   error: string | null;
 };
 
-export async function runAgent(input: {
+export async function runAgent(options: {
   store: EvidenceStore;
-  model: LanguageModel;
+  model: ModelSource;
   investigationId: string;
   role: AgentRole;
   objective: string;
@@ -39,6 +42,8 @@ export async function runAgent(input: {
   taskId?: string | undefined;
   toolOptions?: ToolOptions | undefined;
 }): Promise<AgentTrace> {
+  // Routing happens once, here, so a lane cannot change models mid-task.
+  const input = { ...options, model: resolveModel(options.model, options.role) };
   const taskId = input.taskId ?? randomUUID();
   const messages: { role: "user" | "assistant"; content: string }[] = [
     { role: "user", content: `Objective:\n${input.objective}\n\nContext:\n${input.context}` },
@@ -47,6 +52,7 @@ export async function runAgent(input: {
     taskId,
     role: input.role,
     model: input.model.id,
+    contract: CONTRACT_VERSION,
     status: "stopped",
     toolCalls: 0,
     turns: 0,
@@ -60,7 +66,7 @@ export async function runAgent(input: {
   let retrievedText = "";
 
   try {
-    record(input, taskId, "agent.start", `${input.role} started. model=${input.model.id}`);
+    record(input, taskId, "agent.start", `${input.role} started. model=${input.model.id} contract=${CONTRACT_VERSION}`);
   } catch (error) {
     return exhausted(trace, error);
   }

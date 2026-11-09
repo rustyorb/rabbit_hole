@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
-import { api, type ActiveCampaign, type BurrowResult } from "./api";
+import { api, type ActiveCampaign, type BurrowResult, type GoldenReport, type Health } from "./api";
 import { samples } from "./samples";
 import { edgesOnPath, shortestPath } from "./graph-path";
 import { analyzeMap, buildMapPoints, filterByYears, frameFor, graticule, projectPoint } from "./map";
@@ -17,6 +17,7 @@ export function App() {
   const [selection, setSelection] = useState<Selection | null>(null);
   const [asOf, setAsOf] = useState<AsOf>(emptyAsOf);
   const [status, setStatus] = useState("Ledger ready.");
+  const [health, setHealth] = useState<Health | null>(null);
   const [command, setCommand] = useState("");
   const [graphSince, setGraphSince] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -44,15 +45,17 @@ export function App() {
     loadInvestigations().catch((error: unknown) => setStatus(message(error)));
     api
       .health()
-      .then((health) =>
+      .then((next) => {
+        setHealth(next);
+        const lanes = next.lanes.length > 0 ? `${new Set(next.lanes.map((lane) => lane.model)).size} model lane(s)` : `Model ${next.model}`;
         setStatus(
-          !health.model
+          !next.model
             ? "No model configured. Set OPENROUTER_API_KEY, VENICE_API_KEY, LM Studio, Anthropic, OpenAI, or Ollama."
-            : health.reachable
-              ? `Model ${health.model} is ready.`
-              : `Model ${health.model} is configured but NOT reachable: ${health.detail}`,
-        ),
-      )
+            : next.reachable
+              ? `${lanes} ready · contract ${next.contract}.`
+              : `${lanes} configured but NOT all reachable: ${next.detail}`,
+        );
+      })
       .catch(() => undefined);
     // Initial load only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -604,6 +607,7 @@ export function App() {
           <AgentsView
             dossier={dossier}
             modelNote={status}
+            health={health}
             onInvestigate={(subjectId, objective) => {
               setStatus(objective ? `Burrow forked: ${clip(objective, 80)}` : "Burrow is running. Tool calls are written as they happen.");
               api
@@ -1991,9 +1995,105 @@ function TimelineView({
   );
 }
 
+/**
+ * The model fabric: which lane answers which role, whether each lane is reachable, and the last
+ * golden-set measurement per model. A lane that has never been measured says so.
+ */
+function FabricPanel({ health }: { health: Health | null }) {
+  const [reports, setReports] = useState<GoldenReport[]>([]);
+  const [running, setRunning] = useState<"light" | "deep" | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  useEffect(() => {
+    api
+      .goldenReports()
+      .then(setReports)
+      .catch(() => undefined);
+  }, []);
+  const run = (tier: "light" | "deep") => {
+    setRunning(tier);
+    setNote(null);
+    api
+      .runGolden(tier)
+      .then((report) => {
+        setReports((current) => [report, ...current.filter((item) => item.model !== report.model)]);
+        setNote(`${report.model}: ${report.passed}/${report.total} passed in ${Math.round(report.ms / 1000)}s.`);
+      })
+      .catch((error: unknown) => setNote(message(error)))
+      .finally(() => setRunning(null));
+  };
+  const lanes = health?.lanes ?? [];
+  const reportFor = (model: string) => reports.find((item) => item.model === model);
+  return (
+    <section>
+      <h2>Model fabric</h2>
+      {health ? (
+        <p className="muted small">
+          Contract {health.contract}. Light roles (planner, investigator) and deep roles (evidence, skeptic, source, adjudicator) may use different
+          lanes; the ledger records the model that answered each step.
+        </p>
+      ) : (
+        <p className="muted">Health not loaded.</p>
+      )}
+      {health?.warnings.map((warning) => (
+        <p key={warning} className="warn">
+          {warning}
+        </p>
+      ))}
+      {lanes.length === 0 && health?.model ? <p className="muted">Single lane: {health.model}.</p> : null}
+      <ul className="lanes">
+        {lanes.map((lane) => {
+          const report = reportFor(lane.model);
+          return (
+            <li key={`${lane.tier}-${lane.model}-${lane.source}`}>
+              <span className={`badge ${lane.reachable ? "auto" : "pending"}`}>{lane.reachable ? "reachable" : "down"}</span>
+              <span className="kind">{lane.tier}</span>
+              <span>{lane.model}</span>
+              <span className="muted small">{lane.roles.length > 0 ? lane.roles.join(", ") : "panel only"}</span>
+              <span className="muted small">
+                {report ? `golden ${report.passed}/${report.total} · ${report.parseFailures} parse failure(s) · ${report.contract}` : "not yet measured"}
+              </span>
+              {!lane.reachable && <span className="muted small">{lane.detail}</span>}
+            </li>
+          );
+        })}
+      </ul>
+      <p className="muted small">
+        The golden set runs four investigations with known ground truth on throwaway ledgers: plan contract, grounded retrieval, no fabrication,
+        conflict named. Verdicts come from traces and the ledger, not from the model.
+      </p>
+      <button type="button" disabled={running !== null || !health?.model} onClick={() => run("light")}>
+        {running === "light" ? "Measuring light lane…" : "Measure light lane"}
+      </button>
+      <button type="button" disabled={running !== null || !health?.model} onClick={() => run("deep")}>
+        {running === "deep" ? "Measuring deep lane…" : "Measure deep lane"}
+      </button>
+      {note && <p className="muted">{note}</p>}
+      {reports.map((report) => (
+        <details key={report.model} className="golden">
+          <summary>
+            {report.model} · {report.passed}/{report.total} · {report.ranAt.slice(0, 16).replace("T", " ")}
+          </summary>
+          <ul>
+            {report.cases.map((item) => (
+              <li key={item.name}>
+                <span className={`badge ${item.passed ? "auto" : "pending"}`}>{item.passed ? "pass" : "fail"}</span>
+                <strong>{item.name}</strong> <span className="muted small">{item.truth}</span>
+                <div className="small">
+                  {item.detail} · {item.turns} turn(s), {item.toolCalls} tool call(s), {item.parseFailures} parse failure(s), {Math.round(item.ms / 100) / 10}s
+                </div>
+              </li>
+            ))}
+          </ul>
+        </details>
+      ))}
+    </section>
+  );
+}
+
 function AgentsView({
   dossier,
   modelNote,
+  health,
   onInvestigate,
   onTribunal,
   onFrontier,
@@ -2004,6 +2104,7 @@ function AgentsView({
 }: {
   dossier: Dossier;
   modelNote: string;
+  health: Health | null;
   onInvestigate: (subjectId: string, objective?: string) => void;
   onTribunal: (claimId: string) => void;
   onFrontier: () => void;
@@ -2058,6 +2159,7 @@ function AgentsView({
           Raise cap to {cap * 2}
         </button>
       </section>
+      <FabricPanel health={health} />
       <section>
         <h2>Active campaigns</h2>
         {activeCampaigns.length === 0 && <p className="muted">No agent is running right now.</p>}

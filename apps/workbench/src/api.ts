@@ -36,10 +36,53 @@ export type BurrowResult = {
   dossier: Dossier;
 };
 
+export type ModelLaneReport = {
+  tier: "light" | "deep";
+  model: string;
+  source: string;
+  roles: string[];
+  reachable: boolean;
+  detail: string;
+};
+
+export type Health = {
+  ok: boolean;
+  model: string | null;
+  reachable: boolean;
+  detail: string;
+  contract: string;
+  lanes: ModelLaneReport[];
+  warnings: string[];
+};
+
+export type GoldenCase = {
+  name: string;
+  truth: string;
+  passed: boolean;
+  detail: string;
+  turns: number;
+  toolCalls: number;
+  parseFailures: number;
+  ms: number;
+};
+
+export type GoldenReport = {
+  model: string;
+  contract: string;
+  ranAt: string;
+  cases: GoldenCase[];
+  passed: number;
+  total: number;
+  turns: number;
+  toolCalls: number;
+  parseFailures: number;
+  ms: number;
+};
+
 export type ActiveCampaign = {
   id: string;
   investigationId: string;
-  kind: "burrow" | "tribunal" | "frontier";
+  kind: "burrow" | "tribunal" | "frontier" | "evals";
   subjectId: string;
   startedAt: string;
   steps: number;
@@ -247,10 +290,22 @@ export const api = {
     return (await response.json()) as IntakeReport;
   },
 
-  async health(): Promise<{ ok: boolean; model: string | null; reachable: boolean; detail: string }> {
+  async health(): Promise<Health> {
     const response = await fetch("/api/health");
     if (!response.ok) return fail(response);
-    return response.json() as Promise<{ ok: boolean; model: string | null; reachable: boolean; detail: string }>;
+    return response.json() as Promise<Health>;
+  },
+
+  async goldenReports(): Promise<GoldenReport[]> {
+    const response = await fetch("/api/evals");
+    if (!response.ok) return fail(response);
+    return response.json() as Promise<GoldenReport[]>;
+  },
+
+  async runGolden(tier: "light" | "deep"): Promise<GoldenReport> {
+    const response = await fetch("/api/evals", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ tier }) });
+    if (!response.ok) return fail(response);
+    return response.json() as Promise<GoldenReport>;
   },
 
   async burrow(id: string, subjectId: string, objective?: string): Promise<BurrowResult> {

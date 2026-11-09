@@ -1,8 +1,9 @@
 import { serve } from "@hono/node-server";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { modelFromEnvAsync } from "@rabbit-hole/agents";
+import { routerFromEnv } from "@rabbit-hole/agents";
 import { openStore } from "@rabbit-hole/evidence";
 import { createApp, runDueFrontiers } from "./app.js";
 
@@ -16,12 +17,19 @@ const store = openStore({
 });
 
 const port = Number(process.env["PORT"] ?? 8787);
-const model = await modelFromEnvAsync();
+const model = await routerFromEnv();
 const toolOptions = { allowPrivateFetch: process.env["RABBIT_FETCH_ALLOW_PRIVATE"] === "1" };
-const app = createApp(store, { model, toolOptions });
+// Golden-set runs get a throwaway ledger each; nothing they do touches the real data directory.
+const openScratchStore = () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "rabbit-golden-"));
+  return openStore({ dbPath: path.join(dir, "ledger.sqlite"), blobDir: path.join(dir, "blobs") });
+};
+const app = createApp(store, { model, toolOptions, openScratchStore });
 
 serve({ fetch: app.fetch, hostname: "127.0.0.1", port }, (info) => {
-  console.log(`RABBIT//HOLE ledger http://${info.address}:${info.port} model=${model?.id ?? "none"}`);
+  const lanes = model ? [...new Set(model.lanes.map((lane) => `${lane.tier}=${lane.model.id}`))].join(" ") : "none";
+  console.log(`RABBIT//HOLE ledger http://${info.address}:${info.port} lanes: ${lanes}`);
+  for (const warning of model?.warnings ?? []) console.warn(`Model lane warning: ${warning}`);
 });
 
 // The Frontier tick. Set RABBIT_FRONTIER_TICK_MS=0 to disable scheduled autonomy.

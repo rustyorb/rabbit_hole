@@ -1,5 +1,5 @@
 import type { EvidenceStore, Opportunity } from "@rabbit-hole/evidence";
-import type { LanguageModel } from "./model.js";
+import type { ModelSource } from "./router.js";
 import { investigate } from "./burrow.js";
 import type { AgentTrace } from "./run.js";
 import { preserveUrl, type ToolOptions } from "./tools.js";
@@ -26,7 +26,7 @@ export type FrontierRun = {
  */
 export async function revisitOpenQuestions(input: {
   store: EvidenceStore;
-  model: LanguageModel | null;
+  model: ModelSource | null;
   investigationId: string;
   limit?: number | undefined;
   maxTurns?: number | undefined;

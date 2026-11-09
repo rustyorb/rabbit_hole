@@ -14,6 +14,30 @@ describe("normalizeBaseUrl", () => {
   });
 });
 
+describe("observed health", () => {
+  test("a model whose last completion failed reports unreachable with the provider's reason, even when the server pings", async () => {
+    const original = globalThis.fetch;
+    const calls: string[] = [];
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      const target = String(url);
+      calls.push(target);
+      if (target.endsWith("/api/tags")) return new Response(JSON.stringify({ models: [{ name: "llama3.2:3b" }] }), { status: 200 });
+      return new Response(JSON.stringify({ error: "llama-server process has terminated: cudaMalloc failed: out of memory" }), { status: 500 });
+    }) as typeof fetch;
+    try {
+      const model = modelFromEnv({ OLLAMA_HOST: "127.0.0.1:11434", OLLAMA_MODEL: "llama3.2:3b" })!;
+      expect((await model.probe!()).reachable).toBe(true);
+      await expect(model.complete({ system: "s", messages: [{ role: "user", content: "u" }] })).rejects.toThrow(/out of memory/);
+      const after = await model.probe!();
+      expect(after.reachable).toBe(false);
+      expect(after.detail).toContain("cudaMalloc failed");
+      expect(after.detail).toContain("Last completion at");
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});
+
 describe("modelFromEnv", () => {
   test("selects OpenRouter when key is set", () => {
     const model = modelFromEnv({

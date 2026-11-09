@@ -1,5 +1,5 @@
 import type { Dossier, EvidenceStore } from "@rabbit-hole/evidence";
-import type { LanguageModel } from "./model.js";
+import type { ModelSource } from "./router.js";
 import { runAgent, type AgentTrace, type BudgetMeter } from "./run.js";
 import type { ToolOptions } from "./tools.js";
 
@@ -48,7 +48,7 @@ export type BurrowResult = {
 
 export async function investigate(input: {
   store: EvidenceStore;
-  model: LanguageModel;
+  model: ModelSource;
   investigationId: string;
   subjectId: string;
   /** Overrides the default "plan an investigation of this subject" with a targeted objective. */
@@ -239,7 +239,7 @@ export function detectConvergence(
 
 async function recurseInvestigator(
   store: EvidenceStore,
-  model: LanguageModel,
+  model: ModelSource,
   investigationId: string,
   role: "investigator" | "evidence" | "skeptic" | "source",
   objective: string,

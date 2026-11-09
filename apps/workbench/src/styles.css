@@ -238,6 +238,12 @@ mark { background: var(--mark); color: var(--text); padding: 0 2px; }
 .campaigns { padding-left: 18px; display: flex; flex-direction: column; gap: 8px; }
 .campaigns li { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
 .campaigns li button { margin-left: auto; }
+.lanes { padding-left: 18px; display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+.lanes li { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; font-family: var(--mono); font-size: 12px; }
+.golden { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+.golden summary { cursor: pointer; font-family: var(--mono); font-size: 12px; }
+.golden ul { padding-left: 18px; display: flex; flex-direction: column; gap: 8px; margin: 8px 0 0 0; }
+.golden li { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 .opportunities .score { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-left: auto; }
 .small { font-size: 12px; margin: 2px 0 0 0; }
 button.link { background: none; border: none; padding: 0; color: var(--blue); text-align: left; cursor: pointer; font: inherit; text-decoration: underline dotted; }

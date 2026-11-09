@@ -1,5 +1,13 @@
 export type AgentRole = "planner" | "investigator" | "evidence" | "skeptic" | "source" | "adjudicator";
 
+/**
+ * The structured output contract is a versioned artifact. Every agent step on the ledger carries the
+ * version that produced it, so a prompt change and a model swap are both visible in the record and
+ * the golden set (`evals.ts`) can be compared across versions. Bump when the role contract text, the
+ * tool list, or the finish shape changes.
+ */
+export const CONTRACT_VERSION = "rh-agent-contract/3";
+
 export type Finding = {
   text: string;
   kind: "retrieved" | "inference" | "unverified";
@@ -36,7 +44,7 @@ const roles = new Set<AgentRole>(["planner", "investigator", "evidence", "skepti
 
 export function roleContract(role: AgentRole): string {
   return [
-    `You are the ${role} agent in RABBIT//HOLE.`,
+    `You are the ${role} agent in RABBIT//HOLE. Contract ${CONTRACT_VERSION}.`,
     "You are not a narrator. You may only know what a tool observation just returned.",
     "Reply with one JSON object and no other text.",
     'To use a tool: {"action":"tool","tool":"search|read_artifact|list_artifacts|list_claims|list_questions|propose_hypothesis|fetch_url","input":{}}',

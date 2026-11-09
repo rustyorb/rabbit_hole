@@ -1,6 +1,6 @@
 import type { EvidenceStore } from "@rabbit-hole/evidence";
 import type { AgentRole } from "./contract.js";
-import type { LanguageModel } from "./model.js";
+import { isRouter, resolveModel, type ModelSource } from "./router.js";
 import { runAgent, type AgentTrace, type BudgetMeter } from "./run.js";
 import type { ToolOptions } from "./tools.js";
 
@@ -10,6 +10,11 @@ export type TribunalResult = {
   traces: AgentTrace[];
   /** Contradictions the adjudicator named that the ledger accepted (both ids real, not already recorded). */
   recordedContradictions: { claimId: string; otherClaimId: string }[];
+  /**
+   * How independent the panel was. "models" when the briefs came from more than one model;
+   * "context" when one model answered every lane and independence rests on isolation alone.
+   */
+  independence: "models" | "context";
 };
 
 /**
@@ -20,7 +25,7 @@ export type TribunalResult = {
  */
 export async function conveneTribunal(input: {
   store: EvidenceStore;
-  model: LanguageModel;
+  model: ModelSource;
   investigationId: string;
   claimId: string;
   maxTurns?: number | undefined;
@@ -33,8 +38,13 @@ export async function conveneTribunal(input: {
   const claim = dossier.claims.find((item) => item.id === input.claimId);
   if (!claim) throw new Error("That claim is not in the current dossier.");
   const artifact = dossier.artifacts.find((item) => item.id === claim.artifactId);
+  // Entities are noted per artifact, so two sources about the same subject carry different entity
+  // ids until a person merges them. Relate claims by the names those ids resolve to, not by the ids.
+  const nameOf = new Map(dossier.entities.map((entity) => [entity.id, entity.name.trim().toLowerCase()]));
+  const names = (ids: string[]) => ids.map((id) => nameOf.get(id)).filter((name): name is string => Boolean(name));
+  const subjectNames = names(claim.entityIds);
   const related = dossier.claims
-    .filter((item) => item.id !== claim.id && (claim.epistemic.contradictingClaimIds.includes(item.id) || sharesEntity(item.entityIds, claim.entityIds)))
+    .filter((item) => item.id !== claim.id && (claim.epistemic.contradictingClaimIds.includes(item.id) || sharesEntity(names(item.entityIds), subjectNames)))
     .slice(0, 8)
     .map((item) => `Related claim ${item.id} [${item.epistemic.status}]: ${item.text}`);
   const context = [
@@ -53,11 +63,12 @@ export async function conveneTribunal(input: {
   const panelTools = Math.max(1, Math.floor(maxToolCalls / panel.length));
   const lane = (turns: number, tools: number): BudgetMeter => ({ turns: 0, toolCalls: 0, maxTurns: turns, maxToolCalls: tools, signal: input.signal });
 
+  const seats = isRouter(input.model) ? input.model.panel(panel) : panel.map((role) => ({ role, model: resolveModel(input.model, role) }));
   const traces = await Promise.all(
-    panel.map((role) =>
+    seats.map(({ role, model }) =>
       runAgent({
         store: input.store,
-        model: input.model,
+        model,
         investigationId: input.investigationId,
         role,
         objective: `Examine this claim in your role and no other: ${claim.text}`,
@@ -74,7 +85,7 @@ export async function conveneTribunal(input: {
     "",
     ...traces.map(
       (trace) =>
-        `${trace.role} [${trace.status}]\nfindings: ${trace.findings.map((finding) => `${finding.kind}: ${finding.text}`).join(" | ") || "none"}\nuncertainty: ${trace.uncertainty || "none"}`,
+        `${trace.role} [${trace.status}] (model ${trace.model})\nfindings: ${trace.findings.map((finding) => `${finding.kind}: ${finding.text}`).join(" | ") || "none"}\nuncertainty: ${trace.uncertainty || "none"}`,
     ),
   ].join("\n\n");
   const adjudicator = await runAgent({
@@ -102,7 +113,8 @@ export async function conveneTribunal(input: {
       // The ledger refused (budget or bad ids). The adjudicator's brief still stands in the trace.
     }
   }
-  return { traces, recordedContradictions };
+  const panelModels = new Set(traces.filter((trace) => trace.role !== "adjudicator").map((trace) => trace.model));
+  return { traces, recordedContradictions, independence: panelModels.size > 1 ? "models" : "context" };
 }
 
 function sharesEntity(a: string[], b: string[]): boolean {
