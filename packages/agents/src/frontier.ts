@@ -95,6 +95,23 @@ export async function revisitOpenQuestions(input: {
     if (result.claimIds.length > 0) actions.push(`Read the new claims from ${question.target} against the claim that cited it.`);
   }
 
+  // Cross-investigation discovery: report echoes, and name any claim the other investigation labels differently.
+  const disagreements = dossier.echoes.filter((echo) => echo.disagreement);
+  const echoedInvestigations = [...new Set(dossier.echoes.map((echo) => echo.otherInvestigationTitle))];
+  if (dossier.echoes.length > 0) {
+    lines.push({
+      text: `${dossier.echoes.length} echo${dossier.echoes.length === 1 ? "" : "es"} in ${echoedInvestigations.length} other investigation${echoedInvestigations.length === 1 ? "" : "s"} (${echoedInvestigations.slice(0, 3).join(", ")}).`,
+      subjectId: null,
+    });
+  }
+  for (const echo of disagreements.slice(0, 5)) {
+    lines.push({
+      text: `"${echo.label}" is ${echo.disagreement!.here.replace(/_/g, " ")} here but ${echo.disagreement!.there.replace(/_/g, " ")} in ${echo.otherInvestigationTitle}.`,
+      subjectId: echo.subjectId,
+    });
+    actions.push(`Compare the evidence behind "${echo.label}" in ${echo.otherInvestigationTitle} with the evidence held here.`);
+  }
+
   // 3 & 4. Conflicts, then watched subjects and remaining questions — each a shallow burrow.
   const ranked: { subjectId: string; objective: string }[] = [];
   for (const question of dossier.openQuestions) {

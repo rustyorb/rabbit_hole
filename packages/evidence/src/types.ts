@@ -228,6 +228,24 @@ export type GraphEdge = {
   kind: string;
 };
 
+/**
+ * Something this investigation shares with another one. Echoes are derived from the
+ * same ledger the dossiers are built from; they are leads, never merged findings.
+ */
+export type Echo = {
+  kind: "entity" | "artifact" | "claim";
+  /** Normalized name, sha256 prefix, or proposition. */
+  label: string;
+  /** Record in this investigation. */
+  subjectId: string;
+  otherInvestigationId: string;
+  otherInvestigationTitle: string;
+  /** Record in the other investigation. */
+  otherId: string;
+  /** For claims: the two epistemic statuses when they differ, else null. */
+  disagreement: { here: string; there: string } | null;
+};
+
 export type Dossier = {
   investigation: Investigation;
   artifacts: Artifact[];
@@ -244,6 +262,7 @@ export type Dossier = {
   identityMerges: IdentityMerge[];
   openQuestions: OpenQuestion[];
   citation: CitationReport;
+  echoes: Echo[];
   graph: { nodes: GraphNode[]; edges: GraphEdge[]; analytics: GraphAnalytics };
   eventCount: number;
 };

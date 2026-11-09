@@ -156,6 +156,18 @@ export function App() {
       setStatus("Open questions are claims still contested, contradicted, hypothetical, or unmerged.");
       return;
     }
+    if ((lower === "compare" || lower === "echoes") && dossier) {
+      setView("dossier");
+      const titles = [...new Set(dossier.echoes.map((echo) => echo.otherInvestigationTitle))];
+      const disagreements = dossier.echoes.filter((echo) => echo.disagreement).length;
+      setStatus(
+        dossier.echoes.length === 0
+          ? "No other investigation shares bytes, names, or propositions with this one."
+          : `${dossier.echoes.length} echoes across ${titles.join(", ")}; ${disagreements} labeled differently there.`,
+      );
+      setTimeout(() => document.getElementById("echoes")?.scrollIntoView({ block: "start" }), 0);
+      return;
+    }
     if (lower === "agents") return setView("agents");
     if (lower === "frontier" && currentId) {
       setView("agents");
@@ -232,7 +244,7 @@ export function App() {
           <input
             id="command"
             value={command}
-            placeholder="graph, changed 30d, trace, burrow <phrase>, frontier, agents, secondary, new <title>"
+            placeholder="graph, changed 30d, compare, trace, burrow <phrase>, frontier, agents, secondary, new <title>"
             onChange={(event) => setCommand(event.target.value)}
           />
         </form>
@@ -734,6 +746,28 @@ function DossierView({
           ))}
         </ul>
       </section>
+      {dossier.echoes.length > 0 && (
+        <section id="echoes">
+          <h2>Echoes across investigations</h2>
+          <p className="muted small">Shared bytes, names, or propositions held elsewhere in the ledger. Leads, not merged findings.</p>
+          <ul>
+            {dossier.echoes.map((echo) => (
+              <li key={`${echo.kind}-${echo.subjectId}-${echo.otherId}`}>
+                <button type="button" onClick={() => onSelect({ kind: echo.kind, id: echo.subjectId })}>
+                  <span className={`badge ${echo.disagreement ? "contested" : "echo"}`}>{echo.kind}</span>
+                  <span>{echo.label}</span>
+                </button>
+                <p className="muted small">
+                  Also in {echo.otherInvestigationTitle}
+                  {echo.disagreement
+                    ? ` — ${echo.disagreement.here.replace(/_/g, " ")} here, ${echo.disagreement.there.replace(/_/g, " ")} there.`
+                    : "."}
+                </p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <section>
         <h2>Fragments</h2>
         {dossier.artifacts.length === 0 && <p className="muted">Nothing filed.</p>}

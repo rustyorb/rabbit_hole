@@ -13,6 +13,7 @@ export type {
   EpistemicStatus,
   Extraction,
   Hypothesis,
+  Echo,
   GraphAnalytics,
   GraphEdge,
   GraphNode,

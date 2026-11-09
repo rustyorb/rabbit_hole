@@ -1,4 +1,4 @@
-import { classifyClaim } from "./epistemic.js";
+import { classifyClaim, normalizeProposition } from "./epistemic.js";
 import { analyzeGraph } from "./graph.js";
 import { assessCitations } from "./lineage.js";
 import type {
@@ -6,6 +6,7 @@ import type {
   AsOf,
   Claim,
   Dossier,
+  Echo,
   Entity,
   GraphEdge,
   GraphNode,
@@ -197,9 +198,102 @@ export function dossierFrom(events: StoredEvent[], investigationId: string, asOf
       artifacts.map((artifact) => artifact.id),
       cites,
     ),
+    echoes: echoesFor(fold, investigationId, { artifacts, entities, claims }),
     graph: { nodes, edges, analytics: analyzeGraph(nodes, edges) },
     eventCount: events.length,
   };
+}
+
+const ECHO_LIMIT = 120;
+
+/**
+ * Cross-investigation discovery over the same fold: identical bytes, the same
+ * named subject, or the same proposition held in another investigation. A claim
+ * echo also reports when the two investigations label it differently, because
+ * that disagreement is itself a lead.
+ */
+export function echoesFor(
+  fold: Fold,
+  investigationId: string,
+  here: { artifacts: Artifact[]; entities: Entity[]; claims: Claim[] },
+): Echo[] {
+  const echoes: Echo[] = [];
+  const seen = new Set<string>();
+  const push = (echo: Echo) => {
+    const key = `${echo.kind}|${echo.label}|${echo.otherInvestigationId}`;
+    if (seen.has(key) || echoes.length >= ECHO_LIMIT) return;
+    seen.add(key);
+    echoes.push(echo);
+  };
+  const others = [...fold.investigations.values()].filter((item) => item.id !== investigationId);
+  if (others.length === 0) return echoes;
+
+  const bySha = new Map(here.artifacts.map((artifact) => [artifact.sha256, artifact] as const));
+  const byName = new Map<string, Entity>();
+  for (const entity of here.entities) {
+    const name = normalizeProposition(entity.name);
+    if (name.length >= 4 && !byName.has(name)) byName.set(name, entity);
+  }
+  const byProposition = new Map<string, Claim>();
+  for (const claim of here.claims) {
+    const proposition = normalizeProposition(claim.text);
+    if (!byProposition.has(proposition)) byProposition.set(proposition, claim);
+  }
+
+  for (const other of others) {
+    for (const artifact of fold.artifacts.values()) {
+      if (artifact.investigationId !== other.id) continue;
+      const match = bySha.get(artifact.sha256);
+      if (match) {
+        push({
+          kind: "artifact",
+          label: `${match.title} (${artifact.sha256.slice(0, 12)})`,
+          subjectId: match.id,
+          otherInvestigationId: other.id,
+          otherInvestigationTitle: other.title,
+          otherId: artifact.id,
+          disagreement: null,
+        });
+      }
+    }
+    for (const entity of fold.entities.values()) {
+      if (entity.investigationId !== other.id) continue;
+      const match = byName.get(normalizeProposition(entity.name));
+      if (match) {
+        push({
+          kind: "entity",
+          label: match.name,
+          subjectId: match.id,
+          otherInvestigationId: other.id,
+          otherInvestigationTitle: other.title,
+          otherId: entity.id,
+          disagreement: null,
+        });
+      }
+    }
+    const otherClaims = [...fold.claims.values()].filter((claim) => claim.investigationId === other.id);
+    if (otherClaims.length === 0) continue;
+    const otherIds = new Set(otherClaims.map((claim) => claim.id));
+    const otherContradictions = fold.contradictions.filter(
+      (item) => item.investigationId === other.id && otherIds.has(item.claimId) && otherIds.has(item.otherClaimId),
+    );
+    const bare = otherClaims.map((item) => ({ id: item.id, text: item.text, artifactId: item.artifactId }));
+    for (const claim of otherClaims) {
+      const match = byProposition.get(normalizeProposition(claim.text));
+      if (!match) continue;
+      const there = classifyClaim({ id: claim.id, text: claim.text, artifactId: claim.artifactId }, { claims: bare, contradictions: otherContradictions }).status;
+      push({
+        kind: "claim",
+        label: match.text,
+        subjectId: match.id,
+        otherInvestigationId: other.id,
+        otherInvestigationTitle: other.title,
+        otherId: claim.id,
+        disagreement: there === match.epistemic.status ? null : { here: match.epistemic.status, there },
+      });
+    }
+  }
+  return echoes;
 }
 
 export function searchFold(

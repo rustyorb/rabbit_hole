@@ -91,6 +91,16 @@ export type OpenQuestion = {
   resolution: string;
 };
 
+export type Echo = {
+  kind: "entity" | "artifact" | "claim";
+  label: string;
+  subjectId: string;
+  otherInvestigationId: string;
+  otherInvestigationTitle: string;
+  otherId: string;
+  disagreement: { here: string; there: string } | null;
+};
+
 export type CitationReport = {
   cycles: string[][];
   statement: string;
@@ -124,6 +134,7 @@ export type Dossier = {
   identityMerges: IdentityMerge[];
   openQuestions: OpenQuestion[];
   citation: CitationReport;
+  echoes: Echo[];
   graph: { nodes: GraphNode[]; edges: GraphEdge[]; analytics: GraphAnalytics };
   eventCount: number;
 };

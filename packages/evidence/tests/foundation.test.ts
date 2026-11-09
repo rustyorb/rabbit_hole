@@ -202,6 +202,33 @@ describe("foundation provenance", () => {
     expect(hits.some((hit) => hit.investigationTitle === "Alpha")).toBe(true);
   });
 
+  test("echoes surface shared entities, bytes, and propositions across investigations, with status disagreement", () => {
+    const store = tempStore();
+    const a = store.openInvestigation("Alpha");
+    const b = store.openInvestigation("Beta");
+    const shared = "Harbor Station logged the relay on 12 March 1978.";
+    drop(store, a.id, "Memo", shared);
+    const bDrop = drop(store, b.id, "Memo", shared);
+    drop(store, b.id, "Counter", "Harbor Station logged the relay on 12 March 1979.");
+    const bDossier = store.readInvestigation(b.id)!;
+    const bShared = bDossier.claims.find((claim) => claim.artifactId === bDrop.artifactId)!;
+    const bCounter = bDossier.claims.find((claim) => claim.text.includes("1979"))!;
+    store.recordContradiction(b.id, bShared.id, bCounter.id);
+
+    const dossier = store.readInvestigation(a.id)!;
+    const kinds = dossier.echoes.map((echo) => echo.kind).sort();
+    expect(kinds).toEqual(["artifact", "claim", "entity"]);
+    expect(dossier.echoes.every((echo) => echo.otherInvestigationTitle === "Beta")).toBe(true);
+    const claimEcho = dossier.echoes.find((echo) => echo.kind === "claim")!;
+    expect(claimEcho.label).toBe(shared);
+    expect(claimEcho.disagreement).toEqual({ here: "source_documented", there: "contested" });
+    expect(dossier.echoes.find((echo) => echo.kind === "entity")?.label).toBe("Harbor Station");
+    // Beta sees Alpha back, and an investigation alone has no echoes.
+    expect(store.readInvestigation(b.id)!.echoes.some((echo) => echo.otherInvestigationTitle === "Alpha")).toBe(true);
+    const lone = store.openInvestigation("Gamma");
+    expect(store.readInvestigation(lone.id)!.echoes).toEqual([]);
+  });
+
   test("hypothesis refine and watches persist", () => {
     const store = tempStore();
     const investigation = store.openInvestigation("Lab");

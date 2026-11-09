@@ -188,6 +188,7 @@ mark { background: var(--mark); color: var(--text); padding: 0 2px; }
 .badge.independently_corroborated { color: var(--green); }
 .badge.contested, .badge.contradicted, .badge.conflict { color: var(--red); }
 .badge.missing_source { color: var(--amber); }
+.badge.echo { color: #6bdcff; }
 .small { font-size: 12px; margin: 2px 0 0 0; }
 button.link { background: none; border: none; padding: 0; color: var(--blue); text-align: left; cursor: pointer; font: inherit; text-decoration: underline dotted; }
 .briefings { display: flex; flex-direction: column; gap: 12px; padding-left: 18px; }

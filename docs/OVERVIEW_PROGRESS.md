@@ -8,14 +8,14 @@ Scored against `rabbithole_project_overview.md`. Update when capabilities land.
 | BURROW autonomous depth | 12 | 40 | verified live on Ollama: planner tasks, grounded tool calls, hypotheses on ledger, forced finish turn |
 | WEAVE graph | 8 | 62 | path highlight, component clustering, hubs/bridges/isolated, recordedAt snapshots, `/graph/diff` temporal difference + relabel list |
 | TRIBUNAL | 8 | 62 | verified live: parallel lanes, adjudicator contradictions recorded on ledger, numeric-conflict rule |
-| ECHO cross-memory | 8 | 55 | global search API + UI |
-| FRONTIER monitoring | 8 | 22 | watches + revisit |
+| ECHO cross-memory | 8 | 72 | global search API + UI; derived cross-investigation echoes (shared bytes / names / propositions) with status disagreement, dossier section, `compare` command |
+| FRONTIER monitoring | 8 | 34 | watches, schedule, change detection, missing-source fetch, cross-investigation echoes in briefings |
 | Command center views | 14 | 54 | +ledger cap control, honest model health |
 | Agent fabric | 10 | 58 | model probe, JSON dialect parser, per-lane budgets, raw-output audit on parse failure |
 | Provenance / ledger | 12 | 87 | +budget_raised event, contradiction author, derived numeric conflicts, claim locators derived from anchors |
 | Semantic / hybrid search | 10 | 40 | token-AND exact mode, any-token semantic mode |
 
-**Weighted total:** ~**49.6 → 60%** (gate **85%**).
+**Weighted total:** ~**49.6 → 62%** (gate **85%**).
 
 **Rule:** no “done” below **85%** weighted total. Update this table when slices land.
 
