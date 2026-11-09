@@ -11,7 +11,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@rabbit-hole/evidence": "workspace:*"
+    "@rabbit-hole/evidence": "workspace:*",
+    "@rabbit-hole/ingest": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.15.21",

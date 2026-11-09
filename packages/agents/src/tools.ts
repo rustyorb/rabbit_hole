@@ -1,12 +1,18 @@
 import type { EvidenceStore } from "@rabbit-hole/evidence";
+import { extractText, fetchRemotePage } from "@rabbit-hole/ingest";
 import type { ToolAction } from "./contract.js";
 
-export function executeTool(
+export type ToolOptions = {
+  allowPrivateFetch?: boolean;
+};
+
+export async function executeTool(
   store: EvidenceStore,
   investigationId: string,
   action: ToolAction,
   author: string,
-): string {
+  options?: ToolOptions,
+): Promise<string> {
   switch (action.tool) {
     case "search": {
       const query = stringInput(action.input, "query");
@@ -41,6 +47,34 @@ export function executeTool(
       if (!dossier) return "Investigation not found.";
       if (dossier.openQuestions.length === 0) return "No open questions in the current dossier.";
       return dossier.openQuestions.map((question) => `${question.kind} ${question.subjectId} ${question.text}`).join("\n");
+    }
+    case "fetch_url": {
+      const url = stringInput(action.input, "url");
+      if (!url) return "No URL was fetched. The tool input had no url.";
+      let page;
+      try {
+        page = await fetchRemotePage(url, { allowPrivate: options?.allowPrivateFetch });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Fetch failed.";
+        return `URL fetch refused or failed: ${message}`;
+      }
+      const header = `Source URL: ${page.finalUrl}\nFetched by: ${author}\nContent-Type: ${page.contentType}\n\n`;
+      const text = page.text ? `${header}${page.text}` : header;
+      const result = store.ingestDocument({
+        investigationId,
+        title: page.title,
+        mediaType: page.contentType,
+        filename: null,
+        bytes: page.bytes,
+        text: page.text || null,
+        validFrom: null,
+        extraction: page.text ? extractText(page.text) : { claims: [], entities: [], mentions: [] },
+      });
+      return [
+        `Preserved artifact ${result.artifactId} from ${page.finalUrl}.`,
+        `sha256=${store.getArtifact(result.artifactId)?.sha256.slice(0, 16) ?? "unknown"}`,
+        page.text ? `Extracted text (first 2000 chars):\n${page.text.slice(0, 2000)}` : "No text could be extracted; bytes are preserved.",
+      ].join("\n");
     }
     case "propose_hypothesis": {
       const text = stringInput(action.input, "text");

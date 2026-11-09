@@ -1,11 +1,19 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
-import { conveneTribunal, investigate, modelConfigHelp, revisitOpenQuestions, type LanguageModel } from "@rabbit-hole/agents";
+import {
+  conveneTribunal,
+  investigate,
+  modelConfigHelp,
+  revisitOpenQuestions,
+  type LanguageModel,
+  type ToolOptions,
+} from "@rabbit-hole/agents";
 import { StoreError, type AsOf, type EvidenceStore } from "@rabbit-hole/evidence";
-import { extractPdfText, extractText } from "@rabbit-hole/ingest";
+import { extractPdfText, extractText, fetchRemotePage } from "@rabbit-hole/ingest";
 
-export function createApp(store: EvidenceStore, options?: { model?: LanguageModel | null }): Hono {
+export function createApp(store: EvidenceStore, options?: { model?: LanguageModel | null; toolOptions?: ToolOptions }): Hono {
   const model = options?.model ?? null;
+  const toolOptions = options?.toolOptions;
   const app = new Hono();
   app.use("/api/*", cors());
 
@@ -105,6 +113,7 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
         depth: numberBody(body, "depth") ?? 2,
         maxTurns: numberBody(body, "maxTurns") ?? 10,
         maxToolCalls: numberBody(body, "maxToolCalls") ?? 8,
+        toolOptions,
       });
       store.recordAgentCampaign({
         investigationId: c.req.param("id"),
@@ -131,6 +140,7 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
         claimId,
         maxTurns: numberBody(body, "maxTurns") ?? 10,
         maxToolCalls: numberBody(body, "maxToolCalls") ?? 8,
+        toolOptions,
       });
       store.recordAgentCampaign({
         investigationId: c.req.param("id"),
@@ -156,6 +166,7 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
         limit: numberBody(body, "limit") ?? 3,
         maxTurns: numberBody(body, "maxTurns") ?? 14,
         maxToolCalls: numberBody(body, "maxToolCalls") ?? 10,
+        toolOptions,
       });
       store.recordAgentCampaign({
         investigationId: c.req.param("id"),
@@ -184,6 +195,13 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
     const contentType = c.req.header("content-type") ?? "";
     if (contentType.includes("application/json")) {
       const body = await readJson(c.req.raw);
+      const url = typeof body["url"] === "string" ? body["url"].trim() : "";
+      if (url) {
+        const validFrom = typeof body["validFrom"] === "string" && body["validFrom"] ? body["validFrom"] : null;
+        const result = await ingestFromUrl(store, investigationId, url, validFrom, toolOptions?.allowPrivateFetch ?? false);
+        const dossier = citeMentionedTitles(store, investigationId, result.artifactId, result.text);
+        return c.json({ result, dossier }, 201);
+      }
       const text = typeof body["text"] === "string" ? body["text"] : "";
       if (!text.trim()) return c.json({ error: "bad_request", message: "Text is empty." }, 400);
       const title = typeof body["title"] === "string" && body["title"].trim() ? body["title"] : "Text fragment";
@@ -264,6 +282,27 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
   const body: unknown = await request.json().catch(() => ({}));
   if (!body || typeof body !== "object" || Array.isArray(body)) return {};
   return body as Record<string, unknown>;
+}
+
+async function ingestFromUrl(
+  store: EvidenceStore,
+  investigationId: string,
+  url: string,
+  validFrom: string | null,
+  allowPrivate: boolean,
+) {
+  const page = await fetchRemotePage(url, { allowPrivate });
+  const result = store.ingestDocument({
+    investigationId,
+    title: page.title,
+    mediaType: page.contentType,
+    filename: null,
+    bytes: page.bytes,
+    text: page.text || null,
+    validFrom,
+    extraction: page.text ? extractText(page.text) : { claims: [], entities: [], mentions: [] },
+  });
+  return { ...result, text: page.text || null };
 }
 
 function citeMentionedTitles(store: EvidenceStore, investigationId: string, artifactId: string, text: string | null) {

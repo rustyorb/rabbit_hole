@@ -2,6 +2,7 @@ import type { EvidenceStore } from "@rabbit-hole/evidence";
 import type { LanguageModel } from "./model.js";
 import { investigate } from "./burrow.js";
 import type { AgentTrace } from "./run.js";
+import type { ToolOptions } from "./tools.js";
 
 /** Bounded revisit of open questions — not full autonomous monitoring yet. */
 export async function revisitOpenQuestions(input: {
@@ -11,6 +12,7 @@ export async function revisitOpenQuestions(input: {
   limit?: number;
   maxTurns?: number;
   maxToolCalls?: number;
+  toolOptions?: ToolOptions;
 }): Promise<{ traces: AgentTrace[]; targets: string[] }> {
   const dossier = input.store.readInvestigation(input.investigationId);
   if (!dossier) throw new Error("Investigation not found.");
@@ -26,6 +28,7 @@ export async function revisitOpenQuestions(input: {
       depth: 1,
       maxTurns: input.maxTurns ?? 12,
       maxToolCalls: input.maxToolCalls ?? 8,
+      toolOptions: input.toolOptions,
     });
     traces.push(...run.traces);
   }

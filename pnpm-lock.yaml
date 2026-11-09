@@ -227,6 +227,9 @@ importers:
       '@rabbit-hole/evidence':
         specifier: workspace:*
         version: link:../evidence
+      '@rabbit-hole/ingest':
+        specifier: workspace:*
+        version: link:../ingest
     devDependencies:
       '@types/node':
         specifier: ^22.15.21

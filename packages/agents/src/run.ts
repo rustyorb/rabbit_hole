@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { StoreError, type EvidenceStore } from "@rabbit-hole/evidence";
 import { parseAgentAction, roleContract, type AgentRole, type Finding } from "./contract.js";
 import type { LanguageModel } from "./model.js";
-import { executeTool } from "./tools.js";
+import { executeTool, type ToolOptions } from "./tools.js";
 
 export type BudgetMeter = {
   turns: number;
@@ -34,6 +34,7 @@ export async function runAgent(input: {
   context: string;
   budget: BudgetMeter;
   taskId?: string;
+  toolOptions?: ToolOptions;
 }): Promise<AgentTrace> {
   const taskId = input.taskId ?? randomUUID();
   const messages: { role: "user" | "assistant"; content: string }[] = [
@@ -92,7 +93,7 @@ export async function runAgent(input: {
       input.budget.toolCalls += 1;
       let observation = "";
       try {
-        observation = executeTool(input.store, input.investigationId, parsed, input.role);
+        observation = await executeTool(input.store, input.investigationId, parsed, input.role, input.toolOptions);
       } catch (error) {
         observation = error instanceof StoreError ? error.message : "Tool failed.";
       }

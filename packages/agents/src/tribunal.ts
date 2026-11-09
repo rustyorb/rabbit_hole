@@ -2,6 +2,7 @@ import type { EvidenceStore } from "@rabbit-hole/evidence";
 import type { AgentRole } from "./contract.js";
 import type { LanguageModel } from "./model.js";
 import { runAgent, type AgentTrace, type BudgetMeter } from "./run.js";
+import type { ToolOptions } from "./tools.js";
 
 const panel: AgentRole[] = ["evidence", "skeptic", "source"];
 
@@ -12,6 +13,7 @@ export async function conveneTribunal(input: {
   claimId: string;
   maxTurns?: number;
   maxToolCalls?: number;
+  toolOptions?: ToolOptions;
 }): Promise<{ traces: AgentTrace[] }> {
   const dossier = input.store.readInvestigation(input.investigationId);
   if (!dossier) throw new Error("Investigation not found.");
@@ -43,6 +45,7 @@ export async function conveneTribunal(input: {
         objective: `Examine this claim in your role and no other: ${claim.text}`,
         context,
         budget,
+        toolOptions: input.toolOptions,
       }),
     );
   }
@@ -59,6 +62,7 @@ export async function conveneTribunal(input: {
       objective: "Compare these independent finishes. Preserve disagreement.",
       context: briefs,
       budget,
+      toolOptions: input.toolOptions,
     }),
   );
   return { traces };

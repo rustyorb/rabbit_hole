@@ -1,6 +1,7 @@
 import type { EvidenceStore } from "@rabbit-hole/evidence";
 import type { LanguageModel } from "./model.js";
 import { runAgent, type AgentTrace, type BudgetMeter } from "./run.js";
+import type { ToolOptions } from "./tools.js";
 
 export async function investigate(input: {
   store: EvidenceStore;
@@ -10,6 +11,7 @@ export async function investigate(input: {
   depth?: number;
   maxTurns?: number;
   maxToolCalls?: number;
+  toolOptions?: ToolOptions;
 }): Promise<{ traces: AgentTrace[] }> {
   const dossier = input.store.readInvestigation(input.investigationId);
   if (!dossier) throw new Error("Investigation not found.");
@@ -41,6 +43,7 @@ export async function investigate(input: {
     objective: `Plan an investigation of this subject: ${subject}`,
     context,
     budget,
+    toolOptions: input.toolOptions,
   });
   traces.push(plan);
 
@@ -58,6 +61,7 @@ export async function investigate(input: {
       budget,
       depth,
       traces,
+      input.toolOptions,
     );
   }
   return { traces };
@@ -73,6 +77,7 @@ async function recurseInvestigator(
   budget: import("./run.js").BudgetMeter,
   depthLeft: number,
   traces: AgentTrace[],
+  toolOptions?: ToolOptions,
 ): Promise<void> {
   if (budget.turns >= budget.maxTurns || depthLeft <= 0) return;
   const trace = await runAgent({
@@ -83,6 +88,7 @@ async function recurseInvestigator(
     objective,
     context,
     budget,
+    toolOptions,
   });
   traces.push(trace);
   const followUp = trace.nextActions[0];
@@ -97,5 +103,6 @@ async function recurseInvestigator(
     budget,
     depthLeft - 1,
     traces,
+    toolOptions,
   );
 }

@@ -16,6 +16,7 @@ export function App() {
   const [command, setCommand] = useState("");
   const [draft, setDraft] = useState("");
   const [draftTitle, setDraftTitle] = useState("");
+  const [draftUrl, setDraftUrl] = useState("");
   const [dragging, setDragging] = useState(false);
 
   async function loadInvestigations(selectId?: string) {
@@ -266,8 +267,35 @@ export function App() {
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
           />
+          <input
+            aria-label="Source URL"
+            placeholder="https://example.com/page (preserved snapshot)"
+            value={draftUrl}
+            onChange={(event) => setDraftUrl(event.target.value)}
+          />
           <div className="drop-actions">
             <button type="submit">File fragment</button>
+            <button
+              type="button"
+              disabled={!draftUrl.trim() || !currentId}
+              onClick={() => {
+                if (!currentId) return;
+                const url = draftUrl.trim();
+                api
+                  .dropUrl(currentId, url, asOf.validTime || null)
+                  .then((next) => {
+                    setDossier(next);
+                    setView("inspector");
+                    const newest = next.artifacts[next.artifacts.length - 1];
+                    if (newest) setSelection({ kind: "artifact", id: newest.id });
+                    setDraftUrl("");
+                    setStatus(`Preserved snapshot of ${url}.`);
+                  })
+                  .catch((error: unknown) => setStatus(message(error)));
+              }}
+            >
+              Fetch URL
+            </button>
             <label className="file">
               Upload
               <input

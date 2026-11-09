@@ -6,3 +6,4 @@ export { revisitOpenQuestions } from "./frontier.js";
 export { runAgent } from "./run.js";
 export type { AgentTrace } from "./run.js";
 export type { AgentRole, Finding } from "./contract.js";
+export type { ToolOptions } from "./tools.js";

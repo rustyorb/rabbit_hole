@@ -17,7 +17,10 @@ const store = openStore({
 
 const port = Number(process.env["PORT"] ?? 8787);
 const model = await modelFromEnvAsync();
-const app = createApp(store, { model });
+const app = createApp(store, {
+  model,
+  toolOptions: { allowPrivateFetch: process.env["RABBIT_FETCH_ALLOW_PRIVATE"] === "1" },
+});
 
 serve({ fetch: app.fetch, hostname: "127.0.0.1", port }, (info) => {
   console.log(`RABBIT//HOLE ledger http://${info.address}:${info.port} model=${model?.id ?? "none"}`);
