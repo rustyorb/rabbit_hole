@@ -1,0 +1,294 @@
+import argparse
+import base64
+import ipaddress
+import json
+import mimetypes
+import os
+import re
+import sys
+import threading
+import urllib.parse
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from rabbit.engine import Engine
+from rabbit.exporting import archive, dossier, restore
+from rabbit.intake import Intake
+from rabbit.providers import PROVIDERS, Provider, semantic_search
+from rabbit.sample import seed
+from rabbit.store import Store, now
+
+ROOT = Path(__file__).resolve().parent
+STATUSES = {"directly-observed", "source-documented", "independently-corroborated", "reasonably-inferred",
+            "hypothetical", "contested", "contradicted", "unresolved", "currently-untestable"}
+
+
+class Application:
+    def __init__(self, data_dir, example=True):
+        self.store = Store(data_dir)
+        self.intake = Intake(self.store)
+        if example and not self.store.list("investigation"):
+            seed(self.store, self.intake)
+        self.engine = Engine(self.store, self.intake)
+
+    def state(self, iid, before=None):
+        investigation = self.store.get(iid)
+        records = self.store.snapshot(iid, before)
+        for record in records:
+            for key in ("text", "segments", "vectors", "checkpoint", "inputs", "events"):
+                record.pop(key, None)
+            if record["kind"] == "operation" and record.get("parent_id"):
+                record.pop("output", None)
+        return {"investigation": investigation, "records": records,
+                "history": [{k: v for k, v in h.items() if k != "snapshot"} for h in self.store.history(iid, 40)],
+                "as_of": before}
+
+    def validate_refs(self, iid, identifiers):
+        for ident in identifiers:
+            record = self.store.get(ident)
+            if record["investigation_id"] != iid:
+                raise ValueError("Evidence must belong to this investigation.")
+
+    def post(self, path, body):
+        store = self.store
+        if path == "/api/investigations":
+            title = str(body.get("title", "")).strip()
+            if not title:
+                raise ValueError("Give the investigation a title.")
+            return store.create("investigation", title=title, description=body.get("description", ""), status="active")
+        if path == "/api/sample":
+            return seed(store, self.intake)
+        if path == "/api/settings":
+            if body.get("provider") not in PROVIDERS:
+                raise ValueError("Choose a supported provider connection.")
+            if int(body.get("context_chars", 48000)) < 1000:
+                raise ValueError("The context budget must be at least 1,000 characters.")
+            return store.save_settings(body)
+        if path == "/api/models":
+            provider = body.get("provider") or store.settings()["provider"]
+            if provider not in PROVIDERS or provider == "none":
+                raise ValueError("Choose a provider to fetch its models.")
+            saved = bool(body.get("save_connection"))
+            if saved:
+                active = store.settings()["provider"]
+                connection = {k: body[k] for k in ("base_url", "key_env") if k in body}
+                changes = {"provider": active, "profiles": {provider: connection},
+                           "api_keys": {provider: body.get("api_key", "")}}
+                if provider == active:
+                    changes.update(connection)
+                store.save_settings(changes)
+            settings = {**store.runtime_settings(provider), **body, "provider": provider}
+            if body.get("api_key"):
+                settings["_api_key"] = body["api_key"]
+            result = {"connection_saved": saved, "saved_credentials": [p for p in PROVIDERS if store.credentials.has(p)]}
+            if saved:
+                result["settings"] = store.settings()
+            try:
+                result["models"] = Provider(settings).models()
+            except Exception as error:
+                if not saved:
+                    raise
+                return {**result, "error": str(error)}
+            catalogs = store.settings()["model_catalogs"]
+            catalogs[provider] = {"base_url": settings["base_url"].rstrip("/"), "models": result["models"], "fetched_at": now()}
+            store.save_settings({"model_catalogs": catalogs})
+            return result
+        if path == "/api/import-archive":
+            return restore(store, base64.b64decode(body["data"], validate=True))
+        if path == "/api/ingest":
+            iid = body["investigation_id"]
+            self.store.get(iid)
+            if body.get("urls"):
+                return self.engine.start(iid, "ingest", f"Import {len(body['urls'])} source URLs", urls=body["urls"])
+            raw = base64.b64decode(body["data"], validate=True) if "data" in body else body.get("text", "").encode()
+            if not raw:
+                raise ValueError("Add text, a URL, or a file first.")
+            return self.intake.ingest(iid, raw, body.get("name") or "Untitled evidence.txt", body.get("mime"))
+        if path == "/api/transcript":
+            if not body.get("text", "").strip():
+                raise ValueError("Add transcript text first.")
+            return self.intake.add_transcript(body["artifact_id"], body["text"])
+        if path == "/api/reextract":
+            return self.intake.reextract(body["artifact_id"])
+        if path == "/api/operations":
+            return self.engine.start(body["investigation_id"], body["mode"], body["objective"], **body.get("options", {}))
+        match = re.fullmatch(r"/api/operations/([a-f0-9]+)/control", path)
+        if match:
+            return self.engine.control(match[1], body["action"])
+        if path == "/api/hypotheses":
+            iid = body["investigation_id"]
+            store.get(iid)
+            support, challenge = body.get("support", []), body.get("challenge", [])
+            self.validate_refs(iid, support + challenge)
+            if not body.get("title", "").strip():
+                raise ValueError("Give the hypothesis a title.")
+            return store.create("hypothesis", iid, title=body["title"], statement=body.get("statement", ""),
+                falsification=body.get("falsification", ""), support=support, challenge=challenge, status="hypothetical")
+        if path == "/api/notes":
+            iid = body["investigation_id"]
+            store.get(iid)
+            if not body.get("body", "").strip():
+                raise ValueError("Write a note first.")
+            return store.create("note", iid, title=body.get("title") or "Research note", body=body["body"],
+                                record_id=body.get("record_id"), note_type=body.get("note_type", "note"))
+        if path == "/api/relationships":
+            iid = body["investigation_id"]
+            self.validate_refs(iid, [body["source"], body["target"]] + ([body["artifact_id"]] if body.get("artifact_id") else []))
+            return store.create("relationship", iid, source=body["source"], target=body["target"],
+                relation=body.get("relation") or "proposed association", artifact_id=body.get("artifact_id"),
+                status="hypothetical", derivation=body.get("rationale", "User-proposed relationship"))
+        if path == "/api/watches":
+            iid, interval = body["investigation_id"], int(body.get("interval_minutes", 60))
+            store.get(iid)
+            urls = [u.strip() for u in body.get("urls", []) if u.strip()]
+            if not urls or interval < 1:
+                raise ValueError("Supply source URLs and a monitoring interval of at least one minute.")
+            return store.create("watch", iid, title=body.get("title") or "Source watch", urls=urls,
+                interval_minutes=interval, enabled=True, next_run=now(), last_run=None)
+        match = re.fullmatch(r"/api/records/([a-f0-9]+)", path)
+        if match:
+            record = store.get(match[1])
+            allowed = {"claim": {"status", "rationale", "evidence", "challenges"},
+                       "hypothesis": {"title", "statement", "status", "falsification", "support", "challenge"},
+                       "entity": {"name", "title", "entity_type", "aliases", "description", "status"},
+                       "note": {"title", "body", "note_type"}, "watch": {"enabled", "title", "interval_minutes", "next_run"},
+                       "investigation": {"title", "description", "status"}}
+            if record["kind"] not in allowed:
+                raise ValueError("Original evidence is immutable; attach a correction or transcript instead.")
+            changes = {k: v for k, v in body.items() if k in allowed[record["kind"]]}
+            if "status" in changes and record["kind"] not in {"investigation", "watch"} and changes["status"] not in STATUSES:
+                raise ValueError("Unknown evidence classification.")
+            for field in ("support", "challenge", "evidence", "challenges"):
+                if field in changes:
+                    self.validate_refs(record["investigation_id"], changes[field])
+            return store.update(record["id"], **changes)
+        raise ValueError("Unknown action.")
+
+
+def make_handler(application):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            if args and str(args[1] if len(args) > 1 else "") not in {"200", "304"}:
+                super().log_message(format, *args)
+
+        def send(self, data, mime="application/json; charset=utf-8", status=200, filename=None):
+            if not isinstance(data, bytes):
+                data = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if filename:
+                self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + urllib.parse.quote(filename))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            parsed = urllib.parse.urlparse(self.path)
+            path, query = parsed.path, urllib.parse.parse_qs(parsed.query)
+            store = application.store
+            try:
+                if path == "/api/bootstrap":
+                    return self.send({"investigations": store.list("investigation"), "settings": store.settings(),
+                                      "providers": PROVIDERS, "saved_credentials": [p for p in PROVIDERS if store.credentials.has(p)],
+                                      "version": "0.1.0", "data_dir": str(store.root)})
+                if path == "/api/health":
+                    return self.send({"ok": True, "version": "0.1.0"})
+                if path == "/api/search":
+                    q = query.get("q", [""])[0]
+                    iid = query.get("investigation_id", [None])[0]
+                    results = semantic_search(store, q, iid) if query.get("mode", [""])[0] == "semantic" else store.search(q, iid)
+                    return self.send({"results": [{k: v for k, v in r.items() if k not in {"text", "segments", "vectors"}} for r in results]})
+                match = re.fullmatch(r"/api/investigations/([a-f0-9]+)", path)
+                if match:
+                    return self.send(application.state(match[1], query.get("before", [None])[0]))
+                match = re.fullmatch(r"/api/records/([a-f0-9]+)", path)
+                if match:
+                    return self.send(store.get(match[1]))
+                match = re.fullmatch(r"/api/history/([a-f0-9]+)", path)
+                if match:
+                    return self.send(store.history(match[1]))
+                match = re.fullmatch(r"/api/dossier/([a-f0-9]+)", path)
+                if match:
+                    content = dossier(store, match[1])
+                    if "download" in query:
+                        return self.send(content.encode(), "text/markdown; charset=utf-8", filename="dossier.md")
+                    return self.send({"markdown": content})
+                match = re.fullmatch(r"/api/export/([a-f0-9]+)", path)
+                if match:
+                    return self.send(archive(store, match[1]), "application/zip", filename="investigation.rabbit.zip")
+                match = re.fullmatch(r"/api/original/([a-f0-9]+)", path)
+                if match:
+                    artifact = store.get(match[1])
+                    return self.send((store.blobs / artifact["sha256"]).read_bytes(), artifact["mime"], filename=artifact["filename"])
+                if path == "/favicon.ico":
+                    return self.send(b"", "image/x-icon", 204)
+                static = (ROOT / "web" / ("index.html" if path == "/" else path.lstrip("/"))).resolve()
+                if not static.is_relative_to((ROOT / "web").resolve()) or not static.is_file():
+                    return self.send({"error": "Not found"}, status=404)
+                mime = {".js": "text/javascript", ".css": "text/css", ".html": "text/html"}.get(static.suffix, mimetypes.guess_type(str(static))[0] or "application/octet-stream")
+                return self.send(static.read_bytes(), mime + ("; charset=utf-8" if mime.startswith("text/") else ""))
+            except (ValueError, KeyError) as error:
+                self.send({"error": str(error)}, status=400)
+            except Exception as error:
+                self.send({"error": str(error)}, status=500)
+
+        def do_POST(self):
+            try:
+                # This local application accepts its own browser origin, without a login flow.
+                origin = self.headers.get("Origin")
+                if origin and urllib.parse.urlparse(origin).netloc != self.headers.get("Host"):
+                    return self.send({"error": "Use the app's own browser tab for this action."}, status=403)
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
+                self.send(application.post(urllib.parse.urlparse(self.path).path, body))
+            except (ValueError, KeyError, TypeError) as error:
+                self.send({"error": str(error)}, status=400)
+            except Exception as error:
+                self.send({"error": str(error)}, status=500)
+
+    return Handler
+
+
+class WorkbenchServer(ThreadingHTTPServer):
+    def __init__(self, port, handler, lan=None):
+        self.lan = lan
+        super().__init__(("0.0.0.0" if lan else "127.0.0.1", port), handler)
+
+    def verify_request(self, request, client_address):
+        address = ipaddress.IPv4Address(client_address[0])
+        return address.is_loopback or (self.lan is not None and address in self.lan)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="RABBIT//HOLE local investigation workbench")
+    parser.add_argument("--port", type=int, default=4783)
+    parser.add_argument("--lan", type=ipaddress.IPv4Network, metavar="IPV4_SUBNET",
+                        help="Also accept connections from this IPv4 subnet")
+    parser.add_argument("--data-dir", default=str(ROOT / "data"))
+    parser.add_argument("--no-example", action="store_true")
+    parser.add_argument("--stop-on-stdin", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    application = Application(args.data_dir, not args.no_example)
+    server = WorkbenchServer(args.port, make_handler(application), args.lan)
+    print(f"RABBIT//HOLE http://127.0.0.1:{server.server_port}\nEvidence: {application.store.root}", flush=True)
+    if args.lan:
+        print(f"LAN clients: {args.lan}", flush=True)
+    if args.stop_on_stdin:
+        def wait_for_launcher():
+            sys.stdin.buffer.read()
+            server.shutdown()
+
+        threading.Thread(target=wait_for_launcher, daemon=True).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        application.engine.shutdown.set()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

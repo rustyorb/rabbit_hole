@@ -1,0 +1,4 @@
+# Keep source SVGs and the brand kit checksum manifest valid across checkouts.
+/web/assets/*.svg -text whitespace=cr-at-eol,-blank-at-eol
+/web/assets/Outfit-OFL.txt whitespace=-blank-at-eol
+/web/brand-kit/** -text whitespace=cr-at-eol,-blank-at-eol

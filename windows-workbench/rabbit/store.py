@@ -1,0 +1,216 @@
+import json
+import sqlite3
+import threading
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .credentials import Credentials
+from .providers import PROVIDERS
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+class Store:
+    def __init__(self, root):
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.blobs = self.root / "artifacts"
+        self.blobs.mkdir(exist_ok=True)
+        self.path = self.root / "rabbit-hole.sqlite3"
+        self.credentials = Credentials(self.root)
+        self._local = threading.local()
+        with self.connect() as db:
+            db.executescript("""
+                PRAGMA journal_mode=WAL;
+                CREATE TABLE IF NOT EXISTS records (
+                    id TEXT PRIMARY KEY, kind TEXT NOT NULL,
+                    investigation_id TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                    data TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS records_scope ON records(investigation_id,kind);
+                CREATE TABLE IF NOT EXISTS history (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    record_id TEXT NOT NULL, investigation_id TEXT NOT NULL,
+                    action TEXT NOT NULL, at TEXT NOT NULL, snapshot TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS history_scope ON history(investigation_id,seq);
+                CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
+                    record_id UNINDEXED, investigation_id UNINDEXED,
+                    title, body, tokenize='unicode61'
+                );
+                CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                PRAGMA user_version=1;
+            """)
+
+    @contextmanager
+    def connect(self):
+        existing = getattr(self._local, "connection", None)
+        if existing is not None:
+            yield existing
+            return
+        db = sqlite3.connect(self.path, timeout=30)
+        db.row_factory = sqlite3.Row
+        try:
+            yield db
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    @contextmanager
+    def transaction(self):
+        if getattr(self._local, "connection", None) is not None:
+            yield
+            return
+        with self.connect() as db:
+            self._local.connection = db
+            try:
+                yield
+            finally:
+                del self._local.connection
+
+    @staticmethod
+    def decode(row):
+        if row is None:
+            return None
+        return {**json.loads(row["data"]), **{k: row[k] for k in
+                ("id", "kind", "investigation_id", "created_at", "updated_at")}}
+
+    def create(self, kind, investigation_id="", **data):
+        stamp = now()
+        record = {**data, "id": uuid.uuid4().hex, "kind": kind,
+                  "investigation_id": investigation_id, "created_at": stamp, "updated_at": stamp}
+        with self.connect() as db:
+            db.execute("INSERT INTO records VALUES (?,?,?,?,?,?)", (
+                record["id"], kind, investigation_id, stamp, stamp, json.dumps(data)))
+            self._index(db, record)
+            self._history(db, record, "created")
+        return record
+
+    def _history(self, db, record, action):
+        db.execute("INSERT INTO history(record_id,investigation_id,action,at,snapshot) VALUES(?,?,?,?,?)",
+                   (record["id"], record["investigation_id"] or record["id"], action, now(), json.dumps(record)))
+
+    def _index(self, db, record):
+        db.execute("DELETE FROM search_index WHERE record_id=?", (record["id"],))
+        if record["kind"] in {"artifact", "entity", "claim", "hypothesis", "note", "investigation"}:
+            body = "\n".join(str(record.get(k, "")) for k in
+                             ("text", "description", "statement", "question", "body", "aliases"))
+            db.execute("INSERT INTO search_index VALUES(?,?,?,?)", (
+                record["id"], record["investigation_id"], record.get("title", record.get("name", "")), body))
+
+    def get(self, ident, required=True):
+        with self.connect() as db:
+            result = self.decode(db.execute("SELECT * FROM records WHERE id=?", (ident,)).fetchone())
+        if required and result is None:
+            raise ValueError("This record no longer exists.")
+        return result
+
+    def update(self, ident, **changes):
+        with self.connect() as db:
+            record = self.decode(db.execute("SELECT * FROM records WHERE id=?", (ident,)).fetchone())
+            if record is None:
+                raise ValueError("This record no longer exists.")
+            protected = {"id", "kind", "investigation_id", "created_at", "updated_at"}
+            record.update({k: v for k, v in changes.items() if k not in protected})
+            record["updated_at"] = now()
+            data = {k: v for k, v in record.items() if k not in protected}
+            db.execute("UPDATE records SET data=?,updated_at=? WHERE id=?",
+                       (json.dumps(data), record["updated_at"], ident))
+            self._index(db, record)
+            self._history(db, record, "updated")
+        return record
+
+    def list(self, kind=None, investigation_id=None):
+        clauses, args = [], []
+        for key, val in (("kind", kind), ("investigation_id", investigation_id)):
+            if val is not None:
+                clauses.append(f"{key}=?")
+                args.append(val)
+        query = "SELECT * FROM records" + (" WHERE " + " AND ".join(clauses) if clauses else "")
+        with self.connect() as db:
+            return [self.decode(row) for row in db.execute(query + " ORDER BY created_at,id", args)]
+
+    def history(self, investigation_id=None, limit=300):
+        with self.connect() as db:
+            where, args = ("WHERE investigation_id=?", [investigation_id]) if investigation_id else ("", [])
+            rows = db.execute(f"SELECT * FROM history {where} ORDER BY seq DESC LIMIT ?", [*args, limit])
+            return [{**dict(r), "snapshot": json.loads(r["snapshot"])} for r in rows]
+
+    def search(self, query, investigation_id=None):
+        import re
+        terms = re.findall(r"\w+", query, re.UNICODE)
+        if not terms:
+            return []
+        match = " OR ".join('"' + term + '"' for term in terms)
+        sql = "SELECT record_id,bm25(search_index) AS rank FROM search_index WHERE search_index MATCH ?"
+        args = [match]
+        if investigation_id:
+            sql += " AND investigation_id=?"
+            args.append(investigation_id)
+        with self.connect() as db:
+            rows = db.execute(sql + " ORDER BY rank LIMIT 100", args).fetchall()
+        return [{**self.get(row["record_id"]), "match_type": "keyword", "rank": row["rank"]} for row in rows]
+
+    def settings(self):
+        defaults = {"provider": "none", "base_url": "", "model": "",
+                    "key_env": "", "search_url": "", "embedding_model": "", "embedding_provider": "",
+                    "context_chars": 48000, "max_output_tokens": 4096, "anthropic_version": "2023-06-01",
+                    "model_catalogs": {},
+                    "profiles": {k: {**v, "model": "", "max_output_tokens": 4096} for k, v in PROVIDERS.items()}}
+        with self.connect() as db:
+            defaults.update({r["key"]: json.loads(r["value"]) for r in db.execute("SELECT * FROM settings")})
+        return defaults
+
+    def runtime_settings(self, provider=None):
+        values = self.settings()
+        if provider and provider != values["provider"]:
+            values.update(values["profiles"].get(provider, PROVIDERS[provider]))
+            values["provider"] = provider
+        values["_api_key"] = self.credentials.get(values["provider"])
+        return values
+
+    def save_settings(self, values):
+        values = dict(values)
+        for provider, secret_value in values.pop("api_keys", {}).items():
+            if provider in PROVIDERS and secret_value:
+                self.credentials.save(provider, secret_value)
+        secret = values.pop("api_key", "")
+        if secret:
+            self.credentials.save(values.get("provider", self.settings()["provider"]), secret)
+        if "provider" in values:
+            profiles = self.settings()["profiles"]
+            for name, profile in values.get("profiles", {}).items():
+                if name in PROVIDERS:
+                    profiles[name] = {**profiles.get(name, PROVIDERS[name]), **{k: v for k, v in profile.items()
+                        if k in {"base_url", "model", "key_env", "max_output_tokens"}}}
+            provider = values["provider"]
+            profiles[provider] = {**profiles.get(provider, PROVIDERS.get(provider, {})),
+                                  **{k: values[k] for k in ("base_url", "model", "key_env", "max_output_tokens") if k in values}}
+            values["profiles"] = profiles
+        allowed = self.settings().keys()
+        with self.connect() as db:
+            for key, value in values.items():
+                if key in allowed:
+                    db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, json.dumps(value)))
+        return self.settings()
+
+    def snapshot(self, investigation_id, before=None):
+        if not before:
+            return self.list(investigation_id=investigation_id)
+        with self.connect() as db:
+            rows = db.execute("SELECT snapshot FROM history WHERE investigation_id=? AND at<=? ORDER BY seq",
+                              (investigation_id, before))
+            latest = {}
+            for row in rows:
+                obj = json.loads(row["snapshot"])
+                if obj["kind"] != "investigation":
+                    latest[obj["id"]] = obj
+            return list(latest.values())

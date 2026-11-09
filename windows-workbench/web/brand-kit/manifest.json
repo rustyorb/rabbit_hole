@@ -1,0 +1,28 @@
+{
+  "edition": "03",
+  "approved": "2026-11-09",
+  "sha256": {
+    "index.html": "140bff5de9981502bd6e93cb44149642f60187d00e72827ab3145295eb9e62ab",
+    "guide.css": "fd4e8fbe4add70b9e4a1264a82b590aef767b863062e297716092a1edd1e6b30",
+    "README.md": "8e524d7b3d1578db4e59f6511cfe715a1b6479b5de22919d03f2f961f6fec9b3",
+    "tokens/brand.css": "d38f95e582f43c4bd09f3a2c2baa845eccc03b7ea62d28acf0181c8d0db38f18",
+    "tokens/brand.tokens.json": "f6f857f052b5e409db18de2db22c311eb5e578174c836b02e9a0008954593366",
+    "assets/wordmark-dark.svg": "06c36335abda57ed246b9c3fc11ff17a0023991c35c3930c57519d35cc994dc9",
+    "assets/wordmark-dark.png": "43e0ecd97307b0f8abb955e536e7c9cd25057c6b7e5d0a239aaa44c0466150f6",
+    "assets/wordmark-light.svg": "47e689be658c3fcc32b7cdecfc8e9edeeb7bdf18f123394441e76844d886b847",
+    "assets/wordmark-light.png": "dbb6c8e971b1435a480653e37e8c85586f2c41f6a2ad41963ce66af44fe47d25",
+    "assets/bunny.svg": "5b7dd6b22b73eb491386e49d8960d38d5b57f54d4c87b9bbf24522b6f17c744a",
+    "assets/bunny.png": "62f57c9efe70545e6c5a0687998d858ac32db36b5e02d3430499f0e2dd38434f",
+    "BRAND.md": "a02f5f542c340ae420e885dd3820c5bbe4f2f37c3142d8afcdb5073190375964",
+    "fonts/Outfit-variable.ttf": "fc7287273e66929776e2ba54f144fe699080bec29f61bf649d70d871468aeade",
+    "fonts/OFL.txt": "c676351bf8576b9aba743cd5eaa8c0e7ee0d51f805d720447b4df4ddb6a2e416",
+    "references/home-concept.png": "84bf079900a2fe117e837e011eb618dded0b40df287d6cfde872fbe099ef05fb",
+    "references/overview-concept.png": "408bd91613ff03283b5ae6a5eda45302472932b404ed8f96bb3047bd3ca03fce",
+    "screens/home.jpg": "d2b02a9d4ab54609c5f6ab42d6f6eb3ef90067058374c5d205d0c9ca585dc022",
+    "screens/overview.jpg": "2dedcc5d7cf96ae93841a794860f5edc2865e77e790792b46e3c19731d44df6f",
+    "screens/connections.jpg": "c62744dcdc7d56cfe57c59459fa271ab6cf289e349b3f169439ae0172d1df904",
+    "screens/mobile-home.jpg": "c0909b36a2ae88c713944408ccfeb2cad0580aaf40d0e40fc4c639290e4170f9",
+    "screens/mobile-overview.jpg": "da65c108b0bf91a7866ca45bb0d029825d670deab88b1cf594a974233976da51",
+    "screens/settings.jpg": "edd73cf62279f2cf6d38c7d3f7faeccd2040c67c2ee4455b55bc9a52b8e2aad9"
+  }
+}
