@@ -1265,6 +1265,7 @@ function SearchView({
               <span className="kind">{hit.investigationTitle}</span>
               <strong>{hit.label}</strong>
               <span>{hit.snippet}</span>
+              <MatchGrade hit={hit} />
             </button>
           </li>
         ))}
@@ -1277,11 +1278,29 @@ function SearchView({
               <span className="kind">{hit.kind}</span>
               <strong>{hit.label}</strong>
               <span>{hit.snippet}</span>
+              <MatchGrade hit={hit} />
             </button>
           </li>
         ))}
       </ul>
     </section>
+  );
+}
+
+function MatchGrade({ hit }: { hit: SearchHit }) {
+  if (!hit.score) return null;
+  const why =
+    hit.match === "exact"
+      ? "phrase present"
+      : hit.match === "lexical"
+        ? `all terms: ${hit.matched.join(", ")}`
+        : hit.matched.length
+          ? `resemblance only: ${hit.matched.join(", ")}`
+          : "resemblance only";
+  return (
+    <span className={`match ${hit.match}`} title={why}>
+      {hit.match} · {hit.score.toFixed(1)}
+    </span>
   );
 }
 

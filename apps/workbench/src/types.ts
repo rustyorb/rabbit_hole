@@ -186,6 +186,9 @@ export type SearchHit = {
   snippet: string;
   artifactId: string | null;
   status: string | null;
+  score: number;
+  match: "exact" | "lexical" | "semantic";
+  matched: string[];
 };
 
 export type AsOf = {

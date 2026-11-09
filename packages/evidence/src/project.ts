@@ -1,6 +1,8 @@
 import { classifyClaim, normalizeProposition } from "./epistemic.js";
 import { analyzeGraph } from "./graph.js";
 import { assessCitations } from "./lineage.js";
+import { buildRanker } from "./rank.js";
+import type { MatchGrade } from "./rank.js";
 import { DEFAULT_FRONTIER_POLICY } from "./types.js";
 import type {
   Artifact,
@@ -470,55 +472,67 @@ export function searchFold(
   const status = filter?.status ?? "";
   const semantic = filter?.semantic === true;
   if (!needle && !kind && !status) return [];
-  const hits: SearchHit[] = [];
-
   const allows = (hitKind: string) => !kind || kind === hitKind;
 
+  type Candidate = Omit<SearchHit, "score" | "match" | "matched"> & { text: string };
+  const candidates: Candidate[] = [];
   if (allows("artifact") && !status) {
     for (const artifact of dossier.artifacts) {
-      const hay = `${artifact.title}\n${artifact.text ?? ""}`;
-      if (needle && !matchesHaystack(hay, needle, semantic)) continue;
-      hits.push({
+      candidates.push({
         kind: "artifact",
         id: artifact.id,
         label: artifact.title,
-        snippet: snippet(artifact.text ?? artifact.title, needle),
+        snippet: "",
         artifactId: artifact.id,
         status: null,
+        text: `${artifact.title}\n${artifact.text ?? ""}`,
       });
     }
   }
-
   if (allows("entity") && !status) {
     for (const entity of dossier.entities) {
-      if (needle && !matchesHaystack(entity.name, needle, semantic)) continue;
-      hits.push({
+      candidates.push({
         kind: "entity",
         id: entity.id,
         label: entity.name,
         snippet: entity.kind,
         artifactId: entity.artifactId,
         status: null,
+        text: entity.name,
       });
     }
   }
-
   if (allows("claim")) {
     for (const claim of dossier.claims) {
-      if (needle && !matchesHaystack(claim.text, needle, semantic)) continue;
       if (status && claim.epistemic.status !== status) continue;
-      hits.push({
+      candidates.push({
         kind: "claim",
         id: claim.id,
         label: clip(claim.text, 140),
-        snippet: snippet(claim.text, needle || claim.text),
+        snippet: "",
         artifactId: claim.artifactId,
         status: claim.epistemic.status,
+        text: claim.text,
       });
     }
   }
 
-  return hits;
+  const finish = (candidate: Candidate, ranked?: { score: number; match: MatchGrade; matched: string[] }): SearchHit => {
+    const { text, ...hit } = candidate;
+    const focus = ranked?.match === "exact" ? needle : ranked?.matched[0] ?? needle;
+    const body = candidate.kind === "artifact" ? text.slice(text.indexOf("\n") + 1) || candidate.label : text;
+    return {
+      ...hit,
+      snippet: candidate.kind === "entity" ? candidate.snippet : snippet(body, focus || body),
+      score: ranked?.score ?? 0,
+      match: ranked?.match ?? "exact",
+      matched: ranked?.matched ?? [],
+    };
+  };
+
+  if (!needle) return candidates.map((candidate) => finish(candidate));
+  const ranker = buildRanker(candidates, (candidate) => candidate.text);
+  return ranker.query(needle, { semantic, limit: 120 }).map((ranked) => finish(ranked.item, ranked));
 }
 
 function apply(fold: Fold, event: StoredEvent): void {
@@ -881,22 +895,7 @@ export function searchAllFold(
       hits.push({ ...hit, investigationId: investigation.id, investigationTitle: investigation.title });
     }
   }
-  return hits.slice(0, 80);
-}
-
-function matchesHaystack(hay: string, needle: string, semantic: boolean): boolean {
-  const lowerHay = hay.toLowerCase();
-  const lowerNeedle = needle.toLowerCase();
-  if (lowerHay.includes(lowerNeedle)) return true;
-  const tokens = lowerNeedle
-    .split(/[\s,;:"'()]+/)
-    .map((token) => token.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
-    .filter((token) => token.length >= 2);
-  if (tokens.length === 0) return false;
-  // Exact mode: every token must appear (order-free). Semantic mode: any meaningful token.
-  if (tokens.every((token) => lowerHay.includes(token))) return true;
-  if (!semantic) return false;
-  return tokens.filter((token) => token.length >= 3).some((token) => lowerHay.includes(token));
+  return hits.sort((a, b) => b.score - a.score).slice(0, 80);
 }
 
 function traceShape(value: unknown): value is AgentCampaign["traces"][number] {

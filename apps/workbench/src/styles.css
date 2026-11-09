@@ -240,6 +240,10 @@ svg g { cursor: pointer; }
 .search input { flex: 1; }
 .search li button { gap: 4px; }
 .kind { color: var(--amber); }
+.match { font-family: var(--mono, monospace); font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.8; }
+.match.exact { color: var(--green, #6fcf97); }
+.match.lexical { color: var(--amber); }
+.match.semantic { color: var(--muted, #8a8a8a); font-style: italic; }
 
 footer {
   grid-column: 1 / -1;

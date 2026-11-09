@@ -323,6 +323,11 @@ export type SearchHit = {
   snippet: string;
   artifactId: string | null;
   status: string | null;
+  /** Hybrid rank: BM25 over stemmed tokens + trigram resemblance. Higher first. */
+  score: number;
+  /** exact: phrase present; lexical: every query term present; semantic: resemblance only, never proof. */
+  match: "exact" | "lexical" | "semantic";
+  matched: string[];
 };
 
 export type SearchFilter = {

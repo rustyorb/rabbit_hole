@@ -13,9 +13,9 @@ Scored against `rabbithole_project_overview.md`. Update when capabilities land.
 | Command center views | 14 | 60 | +ledger cap control, honest model health, graph analytics/diff, echoes, contract + opportunities + pending decisions in Agents monitor, `changed`/`compare` commands |
 | Agent fabric | 10 | 64 | model probe, JSON dialect parser, per-lane budgets, raw-output audit on parse failure, abort signals through every lane, active-campaign monitor |
 | Provenance / ledger | 12 | 87 | +budget_raised event, contradiction author, derived numeric conflicts, claim locators derived from anchors |
-| Semantic / hybrid search | 10 | 40 | token-AND exact mode, any-token semantic mode |
+| Semantic / hybrid search | 10 | 62 | BM25 over stemmed tokens + character-trigram resemblance (`packages/evidence/src/rank.ts`); every hit carries score, matched terms, and an explicit match grade (exact / lexical / semantic) so resemblance is never shown as a verified hit; global ECHO search merges by score; UI badges per hit. Missing: vector embeddings, cross-language neighbours, graph/temporal/geo-constrained queries |
 
-**Weighted total:** ~**49.6 → 68%** (gate **85%**).
+**Weighted total:** ~**49.6 → 70%** (gate **85%**).
 
 **Rule:** no “done” below **85%** weighted total. Update this table when slices land.
 
