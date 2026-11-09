@@ -43,6 +43,10 @@ function seed() {
   return { store, investigationId: investigation.id, claimId: filed.claimIds[0]!, artifactId: filed.artifactId, text };
 }
 
+function byStatus(traces: { role: string; status: string }[], role: string): string | undefined {
+  return traces.find((trace) => trace.role === role)?.status;
+}
+
 describe("agent workforce", () => {
   test("a retrieved finding must appear in a tool observation, and an inference is not a claim", async () => {
     const { store, investigationId, claimId, text } = seed();
@@ -103,6 +107,65 @@ describe("agent workforce", () => {
     expect(JSON.stringify(skeptic)).not.toContain("ONLY-EVIDENCE-SECRET");
     expect(JSON.stringify(model.calls[3])).toContain("ONLY-EVIDENCE-SECRET");
     expect(JSON.stringify(model.calls[3])).toContain("routine shipment");
+  });
+
+  test("an adjudicator-named contradiction is recorded and the ledger relabels the claim", async () => {
+    const { store, investigationId, claimId } = seed();
+    const otherText = "The Kite-4 relay never reached Harbor Station.";
+    const other = store.ingestDocument({
+      investigationId,
+      title: "Harbor denial",
+      mediaType: "text/plain",
+      filename: null,
+      bytes: Buffer.from(otherText),
+      text: otherText,
+      validFrom: "1978-04-01",
+      extraction: { claims: [{ text: otherText, start: 0, end: otherText.length }], entities: [], mentions: [] },
+    });
+    const otherClaimId = other.claimIds[0]!;
+    const finish = (text: string, extra: Record<string, unknown> = {}) =>
+      JSON.stringify({ action: "finish", tasks: [], findings: [{ text, kind: "inference", subjectId: claimId }], uncertainty: "", nextActions: [], ...extra });
+    const model = scriptedModel([
+      finish("The memo says shipped."),
+      finish("The denial says it never arrived."),
+      finish("Two artifacts, no shared source."),
+      finish("The panel splits on arrival.", { contradictions: [{ claimId, otherClaimId }, { claimId, otherClaimId: "not-a-claim" }] }),
+    ]);
+    const result = await conveneTribunal({ store, model, investigationId, claimId, maxTurns: 12, maxToolCalls: 3 });
+    expect(result.recordedContradictions).toEqual([{ claimId, otherClaimId }]);
+    const dossier = store.readInvestigation(investigationId);
+    const claim = dossier?.claims.find((item) => item.id === claimId);
+    expect(claim?.epistemic.status).toBe("contested");
+    expect(claim?.epistemic.contradictingClaimIds).toContain(otherClaimId);
+    expect(dossier?.operations.some((op) => op.kind === "contradiction.record" && op.summary.includes("adjudicator"))).toBe(true);
+  });
+
+  test("panel lanes are independent so one verbose agent cannot starve the rest", async () => {
+    const { store, investigationId, claimId } = seed();
+    const tool = JSON.stringify({ action: "tool", tool: "list_artifacts", input: {} });
+    const finish = (text: string) => JSON.stringify({ action: "finish", tasks: [], findings: [{ text, kind: "inference", subjectId: claimId }], uncertainty: "", nextActions: [] });
+    // Evidence agent spends its whole lane on tool calls; the others must still finish.
+    const queues: Record<string, string[]> = {
+      evidence: [tool, tool, tool, tool, tool, tool],
+      skeptic: [finish("skeptic done")],
+      source: [finish("source done")],
+      adjudicator: [finish("adjudicator done")],
+    };
+    const model = {
+      id: "role-scripted",
+      async complete(input: { system: string }) {
+        const role = /You are the (\w+) agent/.exec(input.system)?.[1] ?? "";
+        const next = queues[role]?.shift();
+        if (!next) throw new Error(`No scripted reply left for ${role}.`);
+        return next;
+      },
+    };
+    const result = await conveneTribunal({ store, model, investigationId, claimId, maxTurns: 12, maxToolCalls: 9 });
+    expect(byStatus(result.traces, "evidence")).toBe("stopped");
+    const byRole = Object.fromEntries(result.traces.map((trace) => [trace.role, trace]));
+    expect(byRole["skeptic"]?.status).toBe("completed");
+    expect(byRole["source"]?.status).toBe("completed");
+    expect(byRole["adjudicator"]?.status).toBe("completed");
   });
 
   test("the planner's tasks are the ones that run", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { classifyClaim } from "../src/epistemic.js";
+import { classifyClaim, numericConflict } from "../src/epistemic.js";
 
 const claim = (id: string, text: string, artifactId: string | null) => ({ id, text, artifactId });
 
@@ -41,6 +41,31 @@ describe("classifyClaim", () => {
     expect(result.status).toBe("contested");
     expect(result.rule).toBe("contradiction.contested");
     expect(result.contradictingClaimIds).toEqual(["c2"]);
+  });
+
+  test("the same proposition with a different year is a derived numeric conflict", () => {
+    const claims = [
+      claim("c1", "Northline Instruments lists Kite-4 as withdrawn in 1981.", "a"),
+      claim("c2", "Northline Instruments lists Kite-4 as withdrawn in 1979.", "b"),
+    ];
+    const result = classifyClaim(claims[0]!, { claims, contradictions: [] });
+    expect(result.status).toBe("contested");
+    expect(result.rule).toBe("numeric_conflict.contested");
+    expect(result.contradictingClaimIds).toEqual(["c2"]);
+    expect(numericConflict("The relay used a 400 MHz link.", "The relay used a 400 MHz link.")).toBe(false);
+    expect(numericConflict("The relay used a 400 MHz link.", "The relay used a 900 MHz link.")).toBe(true);
+    expect(numericConflict("The relay used a 400 MHz link.", "The tower used a 400 MHz link.")).toBe(false);
+  });
+
+  test("a numeric conflict with the better-anchored side is contradicted", () => {
+    const claims = [
+      claim("c1", "Kite-4 was withdrawn in 1981.", "a"),
+      claim("c2", "Kite-4 was withdrawn in 1979.", "b"),
+      claim("c3", "Kite-4 was withdrawn in 1979.", "c"),
+    ];
+    const result = classifyClaim(claims[0]!, { claims, contradictions: [] });
+    expect(result.status).toBe("contradicted");
+    expect(result.rule).toBe("numeric_conflict.contradicted");
   });
 
   test("a claim with no artifact is hypothetical", () => {

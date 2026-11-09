@@ -22,6 +22,7 @@ export type AgentTrace = {
   uncertainty: string;
   nextActions: string[];
   tasks: { role: AgentRole; objective: string }[];
+  contradictions: { claimId: string; otherClaimId: string }[];
   error: string | null;
 };
 
@@ -51,6 +52,7 @@ export async function runAgent(input: {
     uncertainty: "",
     nextActions: [],
     tasks: [],
+    contradictions: [],
     error: null,
   };
   let retrievedText = "";
@@ -119,6 +121,7 @@ export async function runAgent(input: {
     trace.uncertainty = parsed.uncertainty;
     trace.nextActions = parsed.nextActions;
     trace.tasks = parsed.tasks;
+    trace.contradictions = input.role === "adjudicator" ? parsed.contradictions : [];
     trace.status = "completed";
     const summary = trace.findings.map((finding) => `${finding.kind}: ${finding.text}`).join(" | ") || "Finished with no findings.";
     safeRecord(input, taskId, "agent.finish", summary.slice(0, 400));

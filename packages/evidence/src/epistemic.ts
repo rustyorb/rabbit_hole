@@ -24,11 +24,38 @@ export function normalizeProposition(text: string): string {
  * Epistemic status is derived from provenance. Callers cannot pass a label in.
  * Contradiction outranks corroboration. Repetition inside one artifact is not corroboration.
  */
+/**
+ * Two propositions that are word-for-word identical except at positions where both hold a
+ * different number (a year, a count, a frequency) are in numeric conflict. This is derived
+ * from the text itself, not asserted by anyone, so it is reported under its own rule.
+ */
+export function numericConflict(a: string, b: string): boolean {
+  const left = normalizeProposition(a).split(" ");
+  const right = normalizeProposition(b).split(" ");
+  if (left.length !== right.length || left.length < 3) return false;
+  let conflicts = 0;
+  for (let index = 0; index < left.length; index += 1) {
+    const x = left[index] ?? "";
+    const y = right[index] ?? "";
+    if (x === y) continue;
+    if (/^\d+([.,]\d+)?$/.test(x) && /^\d+([.,]\d+)?$/.test(y)) {
+      conflicts += 1;
+      continue;
+    }
+    return false;
+  }
+  return conflicts > 0;
+}
+
 export function classifyClaim(
   claim: ClaimRef,
   corpus: { claims: ClaimRef[]; contradictions: ContradictionRef[] },
 ): EpistemicAssessment {
-  const contradictingClaimIds = contradictionsOf(claim.id, corpus.contradictions);
+  const recorded = contradictionsOf(claim.id, corpus.contradictions);
+  const derived = corpus.claims
+    .filter((other) => other.id !== claim.id && other.artifactId && !recorded.includes(other.id) && numericConflict(claim.text, other.text))
+    .map((other) => other.id);
+  const contradictingClaimIds = [...recorded, ...derived];
   const supportArtifactIds = supportOf(claim, corpus.claims);
 
   if (contradictingClaimIds.length > 0) {
@@ -40,16 +67,25 @@ export function classifyClaim(
     if (beaten) {
       return {
         status: "contradicted",
-        rule: "contradiction.contradicted",
+        rule: recorded.length > 0 ? "contradiction.contradicted" : "numeric_conflict.contradicted",
         basis: "A contradicting claim is anchored to more independent artifacts.",
+        supportArtifactIds,
+        contradictingClaimIds,
+      };
+    }
+    if (recorded.length > 0) {
+      return {
+        status: "contested",
+        rule: "contradiction.contested",
+        basis: `A recorded contradiction cites ${recorded.length} other claim${recorded.length === 1 ? "" : "s"}.`,
         supportArtifactIds,
         contradictingClaimIds,
       };
     }
     return {
       status: "contested",
-      rule: "contradiction.contested",
-      basis: `A recorded contradiction cites ${contradictingClaimIds.length} other claim${contradictingClaimIds.length === 1 ? "" : "s"}.`,
+      rule: "numeric_conflict.contested",
+      basis: `${derived.length} other anchored claim${derived.length === 1 ? "" : "s"} state${derived.length === 1 ? "s" : ""} the same proposition with a different number or date.`,
       supportArtifactIds,
       contradictingClaimIds,
     };

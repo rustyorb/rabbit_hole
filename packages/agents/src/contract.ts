@@ -18,6 +18,8 @@ export type FinishAction = {
   findings: Finding[];
   uncertainty: string;
   nextActions: string[];
+  /** Adjudicator only: pairs of claim ids that the briefs show to be in direct conflict. */
+  contradictions: { claimId: string; otherClaimId: string }[];
 };
 
 export type AgentAction = ToolAction | FinishAction;
@@ -52,7 +54,10 @@ function duty(role: AgentRole): string {
     case "source":
       return "Examine anchors, repetition versus independent artifacts, and the citation statement already in the context. Do not claim a search you did not run.";
     case "adjudicator":
-      return "You are shown the other agents' finished findings. Compare them. Do not smooth disagreement into certainty. Do not assign an epistemic label; the ledger does that.";
+      return [
+        "You are shown the other agents' finished findings. Compare them. Do not smooth disagreement into certainty. Do not assign an epistemic label; the ledger does that.",
+        'If two claim ids in the briefs state incompatible things, include them in finish as "contradictions":[{"claimId":"...","otherClaimId":"..."}]. Only use claim ids that appear in the briefs.',
+      ].join(" ");
   }
 }
 
@@ -127,9 +132,25 @@ export function parseAgentAction(raw: string): AgentAction | { error: string } {
       findings: parseFindings(record["findings"]),
       uncertainty: typeof record["uncertainty"] === "string" ? record["uncertainty"] : "",
       nextActions: stringList(record["nextActions"] ?? record["next_actions"]),
+      contradictions: parseContradictions(record["contradictions"]),
     };
   }
   return { error: `The model action "${actionWord || "(missing)"}" was neither a tool nor finish.` };
+}
+
+function parseContradictions(value: unknown): { claimId: string; otherClaimId: string }[] {
+  if (!Array.isArray(value)) return [];
+  const pairs: { claimId: string; otherClaimId: string }[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const claimId = record["claimId"] ?? record["claim_id"] ?? record["a"];
+    const otherClaimId = record["otherClaimId"] ?? record["other_claim_id"] ?? record["b"];
+    if (typeof claimId !== "string" || typeof otherClaimId !== "string" || claimId === otherClaimId) continue;
+    pairs.push({ claimId, otherClaimId });
+    if (pairs.length === 5) break;
+  }
+  return pairs;
 }
 
 function parseTasks(value: unknown): { role: AgentRole; objective: string }[] {

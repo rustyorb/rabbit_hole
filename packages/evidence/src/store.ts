@@ -321,7 +321,12 @@ export class EvidenceStore {
     return { artifactId, duplicate: false, claimIds, entityIds, operationId };
   }
 
-  recordContradiction(investigationId: string, claimId: string, otherClaimId: string): { operationId: string; duplicate: boolean } {
+  recordContradiction(
+    investigationId: string,
+    claimId: string,
+    otherClaimId: string,
+    author: string = "analyst",
+  ): { operationId: string; duplicate: boolean } {
     this.assertBudget(investigationId);
     const dossier = this.readInvestigation(investigationId);
     if (!dossier) throw new StoreError("not_found", "Investigation not found.");
@@ -371,7 +376,7 @@ export class EvidenceStore {
           investigationId,
           kind: "contradiction.record",
           status: "completed",
-          summary: "Recorded a contradiction between two claims.",
+          summary: `Recorded a contradiction between two claims (by ${author}).`,
           artifactId: null,
         },
         validFrom: null,
@@ -384,7 +389,7 @@ export class EvidenceStore {
         id: contradictionId,
         streamId: contradictionId,
         type: "contradiction.recorded",
-        payload: { investigationId, claimId, otherClaimId },
+        payload: { investigationId, claimId, otherClaimId, author },
         validFrom: null,
         validTo: null,
         recordedAt,
