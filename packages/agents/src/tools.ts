@@ -32,12 +32,19 @@ export async function executeTool(
         .join("\n");
     }
     case "read_artifact": {
-      const artifactId = stringInput(action.input, "artifactId");
-      if (!artifactId) return "No artifact was read. The tool input had no artifactId.";
-      const artifact = store.getArtifact(artifactId);
+      const wanted = stringInput(action.input, "artifactId") || stringInput(action.input, "id") || stringInput(action.input, "title");
+      if (!wanted) return "No artifact was read. The tool input had no artifactId.";
       const dossier = store.readInvestigation(investigationId);
-      if (!artifact || artifact.investigationId !== investigationId || !dossier?.artifacts.some((item) => item.id === artifactId)) {
-        return `Artifact ${artifactId} is not in this investigation. Nothing was read.`;
+      const lower = wanted.toLowerCase();
+      const match =
+        dossier?.artifacts.find((item) => item.id === wanted) ??
+        dossier?.artifacts.find((item) => item.id.startsWith(lower)) ??
+        dossier?.artifacts.find((item) => item.title.toLowerCase() === lower) ??
+        dossier?.artifacts.find((item) => item.title.toLowerCase().includes(lower));
+      const artifact = match ? store.getArtifact(match.id) : null;
+      if (!artifact || artifact.investigationId !== investigationId) {
+        const available = dossier?.artifacts.map((item) => `${item.id} ${item.title}`).join("\n") ?? "";
+        return `Artifact "${wanted}" is not in this investigation. Nothing was read. Artifacts you can read:\n${available || "(none)"}`;
       }
       const text = artifact.text ?? "No text extracted. The bytes are preserved.";
       return `Artifact ${artifact.id} title=${artifact.title} sha256=${artifact.sha256}\n${text.slice(0, 4000)}`;

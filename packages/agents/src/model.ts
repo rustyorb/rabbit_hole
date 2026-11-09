@@ -272,6 +272,8 @@ function ollamaModel(host: string, model: string): LanguageModel {
         body: JSON.stringify({
           model,
           stream: false,
+          format: "json",
+          options: { temperature: 0.2 },
           messages: [{ role: "system", content: input.system }, ...input.messages],
         }),
       });

@@ -56,39 +56,80 @@ function duty(role: AgentRole): string {
   }
 }
 
+const finishWords = new Set(["finish", "finished", "done", "stop", "final", "complete", "answer"]);
+
+/** Returns the first balanced top-level JSON object in the text, tolerating prose before or after it. */
+function firstJsonObject(text: string): string | null {
+  const start = text.indexOf("{");
+  if (start < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = start; index < text.length; index += 1) {
+    const char = text[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === "{") depth += 1;
+    else if (char === "}") {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, index + 1);
+    }
+  }
+  return null;
+}
+
 export function parseAgentAction(raw: string): AgentAction | { error: string } {
   const trimmed = raw.trim().replace(/^```(?:json)?/i, "").replace(/```$/i, "").trim();
-  const start = trimmed.indexOf("{");
-  const end = trimmed.lastIndexOf("}");
-  if (start < 0 || end <= start) return { error: "The model did not return JSON." };
+  const candidate = firstJsonObject(trimmed);
+  if (!candidate) return { error: "The model did not return JSON." };
   let value: unknown;
   try {
-    value = JSON.parse(trimmed.slice(start, end + 1));
+    value = JSON.parse(candidate);
   } catch {
-    return { error: "The model returned malformed JSON." };
+    try {
+      value = JSON.parse(trimmed.slice(trimmed.indexOf("{"), trimmed.lastIndexOf("}") + 1));
+    } catch {
+      return { error: "The model returned malformed JSON." };
+    }
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) return { error: "The model returned a non-object." };
-  const record = value as Record<string, unknown>;
-  if (record["action"] === "tool") {
-    const tool = record["tool"];
-    if (typeof tool !== "string" || !tools.has(tool)) return { error: "Unknown tool." };
-    const input = record["input"];
+  let record = value as Record<string, unknown>;
+  // Some models wrap the reply: {"response": {...}} or {"output": {...}}.
+  for (const wrapper of ["response", "output", "result"]) {
+    const inner = record[wrapper];
+    if (inner && typeof inner === "object" && !Array.isArray(inner) && Object.keys(record).length === 1) {
+      record = inner as Record<string, unknown>;
+    }
+  }
+
+  const actionWord = typeof record["action"] === "string" ? record["action"].trim().toLowerCase() : "";
+  const toolWord = typeof record["tool"] === "string" ? record["tool"].trim().toLowerCase() : typeof record["name"] === "string" ? record["name"].trim().toLowerCase() : "";
+  const toolName = tools.has(toolWord) ? toolWord : tools.has(actionWord) ? actionWord : "";
+
+  if (actionWord === "tool" || actionWord === "call" || actionWord === "use_tool" || (toolName && !finishWords.has(actionWord))) {
+    if (!toolName) return { error: `Unknown tool "${toolWord || actionWord}". Known tools: ${[...tools].join(", ")}.` };
+    const input = record["input"] ?? record["arguments"] ?? record["args"] ?? record["parameters"];
     return {
       action: "tool",
-      tool: tool as ToolAction["tool"],
+      tool: toolName as ToolAction["tool"],
       input: input && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>) : {},
     };
   }
-  if (record["action"] === "finish") {
+  if (finishWords.has(actionWord) || (!actionWord && ("findings" in record || "tasks" in record || "uncertainty" in record))) {
     return {
       action: "finish",
       tasks: parseTasks(record["tasks"]),
       findings: parseFindings(record["findings"]),
       uncertainty: typeof record["uncertainty"] === "string" ? record["uncertainty"] : "",
-      nextActions: stringList(record["nextActions"]),
+      nextActions: stringList(record["nextActions"] ?? record["next_actions"]),
     };
   }
-  return { error: "The model action was neither tool nor finish." };
+  return { error: `The model action "${actionWord || "(missing)"}" was neither a tool nor finish.` };
 }
 
 function parseTasks(value: unknown): { role: AgentRole; objective: string }[] {

@@ -77,8 +77,11 @@ export async function runAgent(input: {
     const parsed = parseAgentAction(raw);
     if ("error" in parsed) {
       messages.push({ role: "assistant", content: raw });
-      messages.push({ role: "user", content: `${parsed.error} Reply with one JSON object.` });
-      safeRecord(input, taskId, "agent.turn", parsed.error);
+      messages.push({
+        role: "user",
+        content: `${parsed.error} Reply with exactly one JSON object: either {"action":"tool","tool":"<name>","input":{...}} or {"action":"finish","findings":[...],"uncertainty":"...","nextActions":[...],"tasks":[...]}.`,
+      });
+      safeRecord(input, taskId, "agent.turn", `${parsed.error} Raw: ${raw.replace(/\s+/g, " ").slice(0, 200)}`);
       continue;
     }
 

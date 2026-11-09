@@ -509,9 +509,15 @@ function matchesHaystack(hay: string, needle: string, semantic: boolean): boolea
   const lowerHay = hay.toLowerCase();
   const lowerNeedle = needle.toLowerCase();
   if (lowerHay.includes(lowerNeedle)) return true;
+  const tokens = lowerNeedle
+    .split(/[\s,;:"'()]+/)
+    .map((token) => token.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
+    .filter((token) => token.length >= 2);
+  if (tokens.length === 0) return false;
+  // Exact mode: every token must appear (order-free). Semantic mode: any meaningful token.
+  if (tokens.every((token) => lowerHay.includes(token))) return true;
   if (!semantic) return false;
-  const tokens = lowerNeedle.split(/\s+/).filter((token) => token.length >= 3);
-  return tokens.length > 0 && tokens.some((token) => lowerHay.includes(token));
+  return tokens.filter((token) => token.length >= 3).some((token) => lowerHay.includes(token));
 }
 
 function traceShape(value: unknown): value is AgentCampaign["traces"][number] {
