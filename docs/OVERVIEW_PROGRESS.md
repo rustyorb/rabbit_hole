@@ -4,7 +4,7 @@ Scored against `rabbithole_project_overview.md`. Update when capabilities land.
 
 | Area | Weight | Score (0–100) | Notes |
 |------|--------|---------------|-------|
-| DROP multimodal ingest | 10 | 28 | text/file/pdf/url + URL batch |
+| DROP multimodal ingest | 10 | 42 | text/file/pdf/url + URL batch; CSV/TSV rows → row-anchored claims; source files → line-anchored definitions/comments with code entities; derived `line N`/`row N` locators on every claim |
 | BURROW autonomous depth | 12 | 40 | verified live on Ollama: planner tasks, grounded tool calls, hypotheses on ledger, forced finish turn |
 | WEAVE graph | 8 | 62 | path highlight, component clustering, hubs/bridges/isolated, recordedAt snapshots, `/graph/diff` temporal difference + relabel list |
 | TRIBUNAL | 8 | 62 | verified live: parallel lanes, adjudicator contradictions recorded on ledger, numeric-conflict rule |
@@ -12,10 +12,10 @@ Scored against `rabbithole_project_overview.md`. Update when capabilities land.
 | FRONTIER monitoring | 8 | 22 | watches + revisit |
 | Command center views | 14 | 54 | +ledger cap control, honest model health |
 | Agent fabric | 10 | 58 | model probe, JSON dialect parser, per-lane budgets, raw-output audit on parse failure |
-| Provenance / ledger | 12 | 85 | +budget_raised event, contradiction author, derived numeric conflicts |
+| Provenance / ledger | 12 | 87 | +budget_raised event, contradiction author, derived numeric conflicts, claim locators derived from anchors |
 | Semantic / hybrid search | 10 | 40 | token-AND exact mode, any-token semantic mode |
 
-**Weighted total:** ~**49.6 → 58%** (gate **85%**).
+**Weighted total:** ~**49.6 → 60%** (gate **85%**).
 
 **Rule:** no “done” below **85%** weighted total. Update this table when slices land.
 

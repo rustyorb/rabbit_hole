@@ -10,7 +10,7 @@ import {
   type ToolOptions,
 } from "@rabbit-hole/agents";
 import { StoreError, diffDossiers, type AsOf, type EvidenceStore } from "@rabbit-hole/evidence";
-import { extractPdfText, extractText, fetchRemotePage } from "@rabbit-hole/ingest";
+import { extractCode, extractPdfText, extractTabular, extractText, fetchRemotePage, isCodeFilename, type Extraction } from "@rabbit-hole/ingest";
 
 export function createApp(store: EvidenceStore, options?: { model?: LanguageModel | null; toolOptions?: ToolOptions }): Hono {
   const model = options?.model ?? null;
@@ -306,17 +306,18 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
       const title = typeof body["title"] === "string" && body["title"].trim() ? body["title"] : "Text fragment";
       const filename = typeof body["filename"] === "string" ? body["filename"] : null;
       const validFrom = typeof body["validFrom"] === "string" && body["validFrom"] ? body["validFrom"] : null;
+      const shaped = shapeText(text, filename ?? "", "text/plain");
       const result = store.ingestDocument({
         investigationId,
         title,
-        mediaType: "text/plain",
+        mediaType: shaped.mediaType,
         filename,
         bytes: Buffer.from(text, "utf8"),
-        text,
+        text: shaped.text,
         validFrom,
-        extraction: extractText(text),
+        extraction: shaped.extraction,
       });
-      const dossier = citeMentionedTitles(store, investigationId, result.artifactId, text);
+      const dossier = citeMentionedTitles(store, investigationId, result.artifactId, shaped.text);
       return c.json({ result, dossier }, 201);
     }
 
@@ -334,17 +335,18 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
     }
     const validFrom = typeof form["validFrom"] === "string" && form["validFrom"] ? form["validFrom"] : null;
     const titleField = typeof form["title"] === "string" ? form["title"].trim() : "";
+    const shaped = text ? shapeText(text, file.name, file.type || "text/plain") : null;
     const result = store.ingestDocument({
       investigationId,
       title: titleField || file.name || "Uploaded fragment",
-      mediaType: file.type || (text ? "text/plain" : "application/octet-stream"),
+      mediaType: shaped?.mediaType ?? (file.type || "application/octet-stream"),
       filename: file.name || null,
       bytes,
-      text,
+      text: shaped?.text ?? null,
       validFrom,
-      extraction: text ? extractText(text) : { claims: [], entities: [], mentions: [] },
+      extraction: shaped?.extraction ?? { claims: [], entities: [], mentions: [] },
     });
-    const dossier = citeMentionedTitles(store, investigationId, result.artifactId, text);
+    const dossier = citeMentionedTitles(store, investigationId, result.artifactId, shaped?.text ?? null);
     return c.json({ result, dossier }, 201);
   });
 
@@ -488,5 +490,29 @@ function looksTextual(file: File): boolean {
   const name = file.name.toLowerCase();
   if (type.startsWith("text/")) return true;
   if (type === "application/json" || type === "application/xml") return true;
-  return [".txt", ".md", ".csv", ".json", ".xml", ".html"].some((extension) => name.endsWith(extension));
+  if (isCodeFilename(name)) return true;
+  return [".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".html"].some((extension) => name.endsWith(extension));
+}
+
+/**
+ * Picks the extractor by what the bytes are: delimited datasets become row-anchored
+ * claims, source files become line-anchored definitions and comments, and everything
+ * else is read as prose. The returned text is what claims' offsets point into.
+ */
+function shapeText(text: string, filename: string, mediaType: string): { text: string; mediaType: string; extraction: Extraction } {
+  const name = filename.toLowerCase();
+  const type = mediaType.toLowerCase();
+  if (name.endsWith(".tsv") || type === "text/tab-separated-values") {
+    const table = extractTabular(text, { delimiter: "\t" });
+    return { text: table.text, mediaType: "text/tab-separated-values", extraction: table.extraction };
+  }
+  if (name.endsWith(".csv") || type === "text/csv") {
+    const table = extractTabular(text);
+    return { text: table.text, mediaType: "text/csv", extraction: table.extraction };
+  }
+  if (isCodeFilename(name)) {
+    const code = extractCode(text, name);
+    return { text, mediaType: `text/x-${code.language}`, extraction: code.extraction };
+  }
+  return { text, mediaType: type || "text/plain", extraction: extractText(text) };
 }

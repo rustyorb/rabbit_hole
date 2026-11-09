@@ -148,6 +148,37 @@ describe("ledger api", () => {
     expect(diff.relabeled.some((item) => item.after === "contested")).toBe(true);
   });
 
+  test("csv rows and source lines become anchored claims with locators", async () => {
+    const application = app();
+    const created = await postJson(application, "/api/investigations", { title: "Formats" });
+    const investigation = (await created.json()) as { id: string };
+    const csv = new FormData();
+    csv.set("file", new File(["Vendor,Unit,Withdrawn\nNorthline Instruments,Kite-4,1981\nHarbor Station,NLI-K4,1979\n"], "units.csv", { type: "text/csv" }));
+    const csvDrop = await application.request(`/api/investigations/${investigation.id}/drop`, { method: "POST", body: csv });
+    expect(csvDrop.status).toBe(201);
+    const code = new FormData();
+    code.set("file", new File(["// Kite-4 relay firmware, withdrawn after the 1981 audit.\nexport function tuneRelay(f: number) {\n  return f;\n}\n"], "relay.ts"));
+    const codeDrop = await application.request(`/api/investigations/${investigation.id}/drop`, { method: "POST", body: code });
+    expect(codeDrop.status).toBe(201);
+    const dossier = (await (await application.request(`/api/investigations/${investigation.id}`)).json()) as {
+      artifacts: { id: string; title: string; mediaType: string; text: string }[];
+      claims: { text: string; artifactId: string; locator: string | null }[];
+      entities: { name: string; kind: string }[];
+    };
+    const table = dossier.artifacts.find((artifact) => artifact.title === "units.csv");
+    expect(table?.mediaType).toBe("text/csv");
+    const rows = dossier.claims.filter((claim) => claim.artifactId === table?.id);
+    expect(rows.map((claim) => claim.locator)).toEqual(["row 1", "row 2"]);
+    expect(rows[1]?.text).toBe("Row 2 · Vendor: Harbor Station; Unit: NLI-K4; Withdrawn: 1979.");
+    const source = dossier.artifacts.find((artifact) => artifact.title === "relay.ts");
+    expect(source?.mediaType).toBe("text/x-typescript");
+    const lines = dossier.claims.filter((claim) => claim.artifactId === source?.id);
+    expect(lines.map((claim) => claim.locator)).toEqual(["line 1", "line 2"]);
+    expect(dossier.entities.some((entity) => entity.name === "tuneRelay" && entity.kind === "code")).toBe(true);
+    const content = await application.request(`/api/artifacts/${table!.id}/content`);
+    expect(await content.text()).toContain("Vendor,Unit,Withdrawn");
+  });
+
   test("unknown investigation is a 404", async () => {
     const application = app();
     const response = await application.request("/api/investigations/missing");

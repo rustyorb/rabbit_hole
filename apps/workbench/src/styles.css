@@ -105,6 +105,7 @@ button { cursor: pointer; }
   gap: 3px;
 }
 .investigation-list button.selected, .claim-column li button.selected { background: var(--raise-2); }
+.locator { display: block; margin-top: 2px; font-family: var(--mono); font-size: 11px; color: var(--muted); letter-spacing: 0.04em; }
 .investigation-list span, .dossier li span, .search li span, .ops span, .muted { color: var(--muted); }
 .empty, .muted { font-size: 13px; }
 

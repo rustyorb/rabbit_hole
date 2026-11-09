@@ -50,6 +50,7 @@ export type Claim = {
   end: number;
   entityIds: string[];
   validFrom: string | null;
+  locator: string | null;
   epistemic: Epistemic;
 };
 

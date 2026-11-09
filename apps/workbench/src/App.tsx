@@ -865,6 +865,7 @@ function Inspector({
               >
                 <Badge epistemic={claim.epistemic} />
                 <span>{claim.text}</span>
+                {claim.locator ? <span className="locator">{claim.locator}</span> : null}
               </button>
             </li>
           ))}
@@ -897,7 +898,10 @@ function Inspector({
             }}
           >
             <p>{selectedClaim.epistemic.basis}</p>
-            <p className="rule">{selectedClaim.epistemic.rule}</p>
+            <p className="rule">
+              {selectedClaim.epistemic.rule}
+              {selectedClaim.locator && artifact ? ` · ${artifact.filename ?? artifact.title}:${selectedClaim.locator}` : ""}
+            </p>
             <label>
               Contradicts
               <select value={otherId} onChange={(event) => setOtherId(event.target.value)}>

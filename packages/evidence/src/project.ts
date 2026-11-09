@@ -32,7 +32,7 @@ type Fold = {
   investigations: Map<string, Investigation>;
   artifacts: Map<string, Artifact>;
   entities: Map<string, Entity>;
-  claims: Map<string, Omit<Claim, "entityIds" | "epistemic"> & { entityIds: string[] }>;
+  claims: Map<string, Omit<Claim, "entityIds" | "epistemic" | "locator"> & { entityIds: string[] }>;
   relationships: Relationship[];
   operations: Operation[];
   hypotheses: Hypothesis[];
@@ -94,6 +94,19 @@ export function project(events: StoredEvent[], asOf?: AsOf): Fold {
   return fold;
 }
 
+/**
+ * A human-readable source location derived from the anchor offset: `row N` for
+ * tabular artifacts, `line N` for everything else with text. Pages are not known
+ * for PDFs yet, so a PDF claim carries its line in the extracted text.
+ */
+export function locatorFor(artifact: { text: string | null; mediaType: string } | undefined, start: number): string | null {
+  if (!artifact?.text || start < 0 || start > artifact.text.length) return null;
+  let line = 1;
+  for (let index = 0; index < start; index += 1) if (artifact.text.charCodeAt(index) === 10) line += 1;
+  if (artifact.mediaType === "text/csv" || artifact.mediaType === "text/tab-separated-values") return `row ${line}`;
+  return `line ${line}`;
+}
+
 export function dossierFrom(events: StoredEvent[], investigationId: string, asOf?: AsOf): Dossier | null {
   const fold = project(events, asOf);
   const investigation = fold.investigations.get(investigationId);
@@ -113,8 +126,10 @@ export function dossierFrom(events: StoredEvent[], investigationId: string, asOf
   const activeMerges = fold.merges.filter((merge) => merge.active && merge.investigationId === investigationId);
   const identityCandidates = candidates(entities, activeMerges);
 
+  const artifactText = new Map(artifacts.map((artifact) => [artifact.id, artifact] as const));
   const claims: Claim[] = bareClaims.map((claim) => ({
     ...claim,
+    locator: locatorFor(artifactText.get(claim.artifactId), claim.start),
     epistemic: classifyClaim(
       { id: claim.id, text: claim.text, artifactId: claim.artifactId },
       {

@@ -95,6 +95,8 @@ export type Claim = {
   end: number;
   entityIds: string[];
   validFrom: string | null;
+  /** Derived source location inside the artifact text: `line N` or `row N`. */
+  locator: string | null;
   epistemic: EpistemicAssessment;
 };
 
