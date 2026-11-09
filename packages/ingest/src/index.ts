@@ -7,6 +7,8 @@ export { extractTabular, parseDelimited, detectDelimiter, type TabularResult } f
 export { extractCode, codeLanguage, isCodeFilename, type CodeResult } from "./code.js";
 export { extractStructured, looksStructured, type StructuredResult } from "./structured.js";
 export { imageMetadata, isImageFile, imageRecordText, type ImageMetadata } from "./image.js";
+export { readZip, isZipFile, normalizeArchivePath, type ArchiveEntry, type ArchiveReadResult } from "./archive.js";
+export { planRepository, repositoryManifest, manifestFacts, isBinary, type RepositoryPlan, type RepositoryFile, type RepositoryFileKind } from "./repository.js";
 export { distanceKm, clusterPoints, centroidOf, measuredPairs, formatKm } from "./spatial.js";
 export type { Located, SpatialCluster, MeasuredPair } from "./spatial.js";
 export { daysBetween, findGaps, laneBySource, laneDivergences, dateDisagreements } from "./temporal.js";

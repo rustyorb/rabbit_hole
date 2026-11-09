@@ -79,6 +79,14 @@ export type GoldenReport = {
   ms: number;
 };
 
+export type CompoundDropResult = {
+  manifest: { artifactId: string; claims: number };
+  filed: { path: string; artifactId: string; kind: string; claims: number; duplicate: boolean }[];
+  skipped: { path: string; reason: string }[];
+  dossier: Dossier | null;
+  intake: IntakeReport | null;
+};
+
 export type ActiveCampaign = {
   id: string;
   investigationId: string;
@@ -282,6 +290,30 @@ export const api = {
     if (!response.ok) return fail(response);
     const body = (await response.json()) as { dossier: Dossier };
     return body.dossier;
+  },
+
+  /** A ZIP archive: the server files a manifest artifact plus one artifact per readable file. */
+  async dropArchive(id: string, file: File, validFrom: string | null): Promise<CompoundDropResult> {
+    const form = new FormData();
+    form.set("file", file);
+    if (validFrom) form.set("validFrom", validFrom);
+    const response = await fetch(`/api/investigations/${id}/drop`, { method: "POST", body: form });
+    if (!response.ok) return fail(response);
+    return (await response.json()) as CompoundDropResult;
+  },
+
+  /** A directory: every file with its relative path, filed as one compound drop. */
+  async dropDirectory(id: string, files: { file: File; path: string }[], title: string | null, validFrom: string | null): Promise<CompoundDropResult> {
+    const form = new FormData();
+    for (const entry of files) {
+      form.append("files", entry.file);
+      form.append("paths", entry.path);
+    }
+    if (title) form.set("title", title);
+    if (validFrom) form.set("validFrom", validFrom);
+    const response = await fetch(`/api/investigations/${id}/drop`, { method: "POST", body: form });
+    if (!response.ok) return fail(response);
+    return (await response.json()) as CompoundDropResult;
   },
 
   async intake(id: string, artifactId: string): Promise<IntakeReport> {

@@ -14,7 +14,7 @@ import {
   type GoldenReport,
   type ToolOptions,
 } from "@rabbit-hole/agents";
-import { StoreError, diffDossiers, intakeReport, type AsOf, type EvidenceStore } from "@rabbit-hole/evidence";
+import { StoreError, diffDossiers, intakeReport, type AsOf, type Dossier, type EvidenceStore, type IntakeReport } from "@rabbit-hole/evidence";
 import {
   extractCode,
   extractPdfText,
@@ -26,7 +26,13 @@ import {
   imageRecordText,
   isCodeFilename,
   isImageFile,
+  isZipFile,
   looksStructured,
+  normalizeArchivePath,
+  planRepository,
+  readZip,
+  repositoryManifest,
+  type ArchiveEntry,
   type Extraction,
 } from "@rabbit-hole/ingest";
 
@@ -460,10 +466,46 @@ export function createApp(store: EvidenceStore, options?: { model?: ModelSource 
       return c.json({ result, dossier, intake: dossier ? intakeReport(dossier, result.artifactId, result.duplicate) : null }, 201);
     }
 
-    const form = await c.req.parseBody();
+    const form = await c.req.parseBody({ all: true });
+    const validFromField = typeof form["validFrom"] === "string" && form["validFrom"] ? form["validFrom"] : null;
+    const titleField = typeof form["title"] === "string" ? form["title"].trim() : "";
+
+    // A directory drop: several files, each with its relative path. One manifest artifact cites
+    // every filed child, so the drop is navigable as a whole and each file keeps its own anchors.
+    const many = form["files"];
+    const fileList = Array.isArray(many) ? many.filter((item): item is File => item instanceof File) : many instanceof File ? [many] : [];
+    if (fileList.length > 0) {
+      const rawPaths = form["paths"];
+      const paths = Array.isArray(rawPaths) ? rawPaths.map(String) : typeof rawPaths === "string" ? [rawPaths] : [];
+      const entries = await Promise.all(
+        fileList.map(async (item, index) => ({ path: normalizeArchivePath(paths[index] || item.name), bytes: Buffer.from(await item.arrayBuffer()) })),
+      );
+      const name = entries[0]!.path.split("/")[0] || "directory";
+      const result = ingestRepository(store, investigationId, entries, { kind: "directory", name, title: titleField || name, validFrom: validFromField, unreadable: [] });
+      return c.json(result, 201);
+    }
+
     const file = form["file"];
     if (!(file instanceof File)) return c.json({ error: "bad_request", message: "File is missing." }, 400);
     const bytes = Buffer.from(await file.arrayBuffer());
+
+    if (isZipFile(file.name, file.type, bytes)) {
+      let archive;
+      try {
+        archive = await readZip(bytes);
+      } catch (error) {
+        return c.json({ error: "bad_request", message: error instanceof Error ? error.message : "Archive could not be read." }, 400);
+      }
+      const result = ingestRepository(store, investigationId, archive.entries, {
+        kind: "archive",
+        name: file.name,
+        title: titleField || file.name.replace(/\.zip$/i, ""),
+        validFrom: validFromField,
+        unreadable: archive.skipped,
+        originalBytes: bytes,
+      });
+      return c.json(result, 201);
+    }
     let text: string | null = looksTextual(file) ? bytes.toString("utf8") : null;
     if (!text && (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"))) {
       try {
@@ -472,8 +514,7 @@ export function createApp(store: EvidenceStore, options?: { model?: ModelSource 
         text = null;
       }
     }
-    const validFrom = typeof form["validFrom"] === "string" && form["validFrom"] ? form["validFrom"] : null;
-    const titleField = typeof form["title"] === "string" ? form["title"].trim() : "";
+    const validFrom = validFromField;
     let shaped = text ? shapeText(text, file.name, file.type || "text/plain") : null;
     if (!shaped && isImageFile(file.name, file.type)) {
       const meta = imageMetadata(bytes);
@@ -627,6 +668,70 @@ async function ingestFromUrl(
     acquiredBy: "analyst",
   });
   return { ...result, text: page.text || null };
+}
+
+export type CompoundDropResult = {
+  manifest: { artifactId: string; claims: number };
+  filed: { path: string; artifactId: string; kind: string; claims: number; duplicate: boolean }[];
+  skipped: { path: string; reason: string }[];
+  dossier: Dossier | null;
+  intake: IntakeReport | null;
+};
+
+/**
+ * A repository or directory as one compound drop. The manifest artifact is filed first and
+ * carries the plan (what was filed, what was skipped and why, manifest facts) as line-anchored
+ * claims; each included file is filed through the same extractor the single-file path uses, then
+ * cited from the manifest. Nothing in the tree is summarized by a model.
+ */
+function ingestRepository(
+  store: EvidenceStore,
+  investigationId: string,
+  entries: ArchiveEntry[],
+  source: { kind: "archive" | "directory"; name: string; title: string; validFrom: string | null; unreadable: { path: string; reason: string }[]; originalBytes?: Buffer },
+): CompoundDropResult {
+  const plan = planRepository(entries);
+  const skipped = [...source.unreadable, ...plan.skipped];
+  const manifest = repositoryManifest(source.title, { ...plan, skipped }, { kind: source.kind, name: source.name, totalEntries: entries.length + source.unreadable.length });
+  const parent = store.ingestDocument({
+    investigationId,
+    title: source.title,
+    mediaType: source.kind === "archive" ? "application/zip" : "text/x-rabbit-manifest",
+    filename: source.name,
+    bytes: source.originalBytes ?? Buffer.from(manifest.text, "utf8"),
+    text: manifest.text,
+    validFrom: source.validFrom,
+    extraction: manifest.extraction,
+  });
+  const filed: CompoundDropResult["filed"] = [];
+  for (const file of plan.included) {
+    const text = file.bytes.toString("utf8");
+    const shaped = shapeText(text, file.path, "text/plain");
+    const child = store.ingestDocument({
+      investigationId,
+      title: file.path,
+      mediaType: shaped.mediaType,
+      filename: file.path,
+      bytes: file.bytes,
+      text: shaped.text,
+      validFrom: source.validFrom,
+      extraction: shaped.extraction,
+    });
+    filed.push({ path: file.path, artifactId: child.artifactId, kind: file.kind, claims: child.claimIds.length, duplicate: child.duplicate });
+    try {
+      store.recordCitation(investigationId, parent.artifactId, child.artifactId);
+    } catch {
+      // The ledger refused (cap). The child is still filed; the manifest line still names it.
+    }
+  }
+  const dossier = store.readInvestigation(investigationId);
+  return {
+    manifest: { artifactId: parent.artifactId, claims: parent.claimIds.length },
+    filed,
+    skipped,
+    dossier,
+    intake: dossier ? intakeReport(dossier, parent.artifactId, parent.duplicate) : null,
+  };
 }
 
 function citeMentionedTitles(store: EvidenceStore, investigationId: string, artifactId: string, text: string | null) {

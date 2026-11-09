@@ -1,5 +1,11 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
-import { api, type ActiveCampaign, type BurrowResult, type GoldenReport, type Health } from "./api";
+import { api, type ActiveCampaign, type BurrowResult, type CompoundDropResult, type GoldenReport, type Health } from "./api";
+
+/** Browsers expose the path inside a picked or dropped folder as webkitRelativePath; a lone file has none. */
+function relativePath(file: File): string {
+  const relative = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
+  return relative && relative.length > 0 ? relative : file.name;
+}
 import { samples } from "./samples";
 import { edgesOnPath, shortestPath } from "./graph-path";
 import { analyzeMap, buildMapPoints, filterByYears, frameFor, graticule, projectPoint } from "./map";
@@ -98,6 +104,45 @@ export function App() {
     setSelection(null);
     setView("dossier");
     setStatus(`Opened “${created.title}”.`);
+  }
+
+  /**
+   * One file is preserved as one artifact. A ZIP, or several files carrying relative paths, is a
+   * compound drop: a manifest artifact citing one artifact per readable file.
+   */
+  async function preserveFiles(files: { file: File; path: string }[]) {
+    if (!currentId) {
+      setStatus("Open an investigation before dropping files.");
+      return;
+    }
+    const validFrom = asOf.validTime || null;
+    const showCompound = (result: CompoundDropResult, label: string) => {
+      if (result.dossier) setDossier(result.dossier);
+      setSelection({ kind: "artifact", id: result.manifest.artifactId });
+      setView("inspector");
+      const claims = result.filed.reduce((sum, item) => sum + item.claims, 0);
+      setStatus(`Compound drop ${label}: ${result.filed.length} file(s) filed with ${claims} anchored claims, ${result.skipped.length} skipped. The manifest lists each.`);
+    };
+    try {
+      if (files.length === 1 && !files[0]!.path.includes("/")) {
+        const { file } = files[0]!;
+        if (/\.zip$/i.test(file.name) || file.type === "application/zip" || file.type === "application/x-zip-compressed") {
+          showCompound(await api.dropArchive(currentId, file, validFrom), file.name);
+          return;
+        }
+        const next = await api.dropFile(currentId, file, validFrom);
+        setDossier(next);
+        setView("inspector");
+        const newest = next.artifacts[next.artifacts.length - 1];
+        if (newest) setSelection({ kind: "artifact", id: newest.id });
+        setStatus(`Preserved ${file.name}.`);
+        return;
+      }
+      const root = files[0]!.path.split("/")[0] || "directory";
+      showCompound(await api.dropDirectory(currentId, files, root, validFrom), root);
+    } catch (error) {
+      setStatus(message(error));
+    }
   }
 
   async function fileFragment(input: { title: string; text: string; validFrom: string | null }) {
@@ -326,21 +371,9 @@ export function App() {
           onDrop={(event) => {
             event.preventDefault();
             setDragging(false);
-            const file = event.dataTransfer.files[0];
-            if (!file || !currentId) {
-              if (file && !currentId) setStatus("Open an investigation before dropping a file.");
-              return;
-            }
-            api
-              .dropFile(currentId, file, asOf.validTime || null)
-              .then((next) => {
-                setDossier(next);
-                setView("inspector");
-                const newest = next.artifacts[next.artifacts.length - 1];
-                if (newest) setSelection({ kind: "artifact", id: newest.id });
-                setStatus(`Preserved ${file.name}.`);
-              })
-              .catch((error: unknown) => setStatus(message(error)));
+            const dropped = [...event.dataTransfer.files].map((file) => ({ file, path: relativePath(file) }));
+            if (dropped.length === 0) return;
+            void preserveFiles(dropped);
           }}
         >
           <h2>Drop</h2>
@@ -418,23 +451,27 @@ export function App() {
               Upload
               <input
                 type="file"
+                multiple
                 onChange={(event) => {
-                  const file = event.target.files?.[0];
+                  const picked = [...(event.target.files ?? [])].map((file) => ({ file, path: relativePath(file) }));
                   event.target.value = "";
-                  if (!file || !currentId) {
-                    if (file) setStatus("Open an investigation before uploading.");
-                    return;
-                  }
-                  api
-                    .dropFile(currentId, file, asOf.validTime || null)
-                    .then((next) => {
-                      setDossier(next);
-                      setView("inspector");
-                      const newest = next.artifacts[next.artifacts.length - 1];
-                      if (newest) setSelection({ kind: "artifact", id: newest.id });
-                      setStatus(`Preserved ${file.name}.`);
-                    })
-                    .catch((error: unknown) => setStatus(message(error)));
+                  if (picked.length > 0) void preserveFiles(picked);
+                }}
+              />
+            </label>
+            <label className="file" title="A directory is filed as one compound drop: a manifest plus one artifact per readable file. ZIP archives work the same way through Upload.">
+              Upload folder
+              <input
+                type="file"
+                multiple
+                aria-label="Upload folder"
+                ref={(node) => {
+                  if (node) node.setAttribute("webkitdirectory", "");
+                }}
+                onChange={(event) => {
+                  const picked = [...(event.target.files ?? [])].map((file) => ({ file, path: relativePath(file) }));
+                  event.target.value = "";
+                  if (picked.length > 0) void preserveFiles(picked);
                 }}
               />
             </label>
