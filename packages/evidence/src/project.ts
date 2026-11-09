@@ -21,6 +21,7 @@ import type {
   SearchFilter,
   SearchHit,
   StoredEvent,
+  WatchTarget,
 } from "./types.js";
 
 type MergeState = IdentityMerge & { investigationId: string; active: boolean };

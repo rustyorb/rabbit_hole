@@ -3,9 +3,13 @@ export type ChatMessage = {
   content: string;
 };
 
+export type ModelProbe = { reachable: boolean; detail: string };
+
 export type LanguageModel = {
   id: string;
   complete(input: { system: string; messages: ChatMessage[] }): Promise<string>;
+  /** Cheap reachability check; never throws. Models without a probe are reported as unverified. */
+  probe?(): Promise<ModelProbe>;
 };
 
 export function scriptedModel(responses: string[], id = "scripted"): LanguageModel & { calls: { system: string; messages: ChatMessage[] }[] } {
@@ -24,6 +28,13 @@ export function scriptedModel(responses: string[], id = "scripted"): LanguageMod
   };
 }
 
+/** Accepts "127.0.0.1:11434", "localhost:1234/v1", or a full URL; returns a URL without trailing slash. */
+export function normalizeBaseUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `http://${trimmed}`;
+}
+
 export function modelFromEnv(env: NodeJS.ProcessEnv = process.env): LanguageModel | null {
   const provider = env["RABBIT_MODEL"]?.toLowerCase();
 
@@ -39,7 +50,7 @@ export function modelFromEnv(env: NodeJS.ProcessEnv = process.env): LanguageMode
     return lmStudioModel(env);
   }
   if (provider === "ollama" || env["OLLAMA_HOST"]) {
-    return ollamaModel(env["OLLAMA_HOST"] || "http://127.0.0.1:11434", env["OLLAMA_MODEL"] || "llama3.1");
+    return ollamaModel(normalizeBaseUrl(env["OLLAMA_HOST"] || "http://127.0.0.1:11434"), env["OLLAMA_MODEL"] || "llama3.1");
   }
   if (provider === "anthropic" || env["ANTHROPIC_API_KEY"]) {
     if (env["ANTHROPIC_API_KEY"]) {
@@ -62,7 +73,7 @@ export function modelFromEnv(env: NodeJS.ProcessEnv = process.env): LanguageMode
     return openAiCompatibleModel({
       provider: "openai-compat",
       apiKey: env["OPENAI_API_KEY"] || "local",
-      baseUrl: env["OPENAI_BASE_URL"],
+      baseUrl: normalizeBaseUrl(env["OPENAI_BASE_URL"]),
       model: env["OPENAI_MODEL"] || "llama3.1",
     });
   }
@@ -72,22 +83,24 @@ export function modelFromEnv(env: NodeJS.ProcessEnv = process.env): LanguageMode
 
 export async function modelFromEnvAsync(env: NodeJS.ProcessEnv = process.env): Promise<LanguageModel | null> {
   const direct = modelFromEnv(env);
-  if (direct && direct.id !== "lmstudio:local-model") return direct;
+  const ollamaUnpinned = direct?.id.startsWith("ollama:") && !env["OLLAMA_MODEL"];
+  if (direct && direct.id !== "lmstudio:local-model" && !ollamaUnpinned) return direct;
 
-  const lmStudio = await detectLmStudio(env);
-  if (lmStudio) return lmStudio;
+  if (!ollamaUnpinned) {
+    const lmStudio = await detectLmStudio(env);
+    if (lmStudio) return lmStudio;
+    if (direct) return direct;
+  }
 
-  if (direct) return direct;
-
-  const host = env["OLLAMA_HOST"] || "http://127.0.0.1:11434";
+  const host = normalizeBaseUrl(env["OLLAMA_HOST"] || "http://127.0.0.1:11434");
   try {
-    const response = await fetch(`${host.replace(/\/$/, "")}/api/tags`, { signal: AbortSignal.timeout(2000) });
+    const response = await fetch(`${host}/api/tags`, { signal: AbortSignal.timeout(2000) });
     if (!response.ok) return null;
     const body = (await response.json()) as { models?: { name: string }[] };
-    const name = body.models?.[0]?.name ?? env["OLLAMA_MODEL"] ?? "llama3.1";
+    const name = env["OLLAMA_MODEL"] ?? body.models?.[0]?.name ?? "llama3.1";
     return ollamaModel(host, name);
   } catch {
-    return null;
+    return direct ?? null;
   }
 }
 
@@ -110,8 +123,25 @@ function openAiCompatibleModel(options: {
 }): LanguageModel {
   return {
     id: `${options.provider}:${options.model}`,
+    async probe() {
+      try {
+        const response = await fetch(`${normalizeBaseUrl(options.baseUrl)}/models`, {
+          headers: { authorization: `Bearer ${options.apiKey}` },
+          signal: AbortSignal.timeout(3000),
+        });
+        if (!response.ok) return { reachable: false, detail: `${options.provider} answered ${response.status} at /models.` };
+        const body = (await response.json()) as { data?: { id: string }[] };
+        const ids = body.data?.map((entry) => entry.id) ?? [];
+        if (ids.length > 0 && !ids.includes(options.model)) {
+          return { reachable: true, detail: `${options.provider} is up but does not list ${options.model}; available: ${ids.slice(0, 5).join(", ")}.` };
+        }
+        return { reachable: true, detail: `${options.provider} reachable.` };
+      } catch (error) {
+        return { reachable: false, detail: `${options.provider} unreachable at ${normalizeBaseUrl(options.baseUrl)}: ${error instanceof Error ? error.message : String(error)}` };
+      }
+    },
     async complete(input) {
-      const response = await fetch(`${options.baseUrl.replace(/\/$/, "")}/chat/completions`, {
+      const response = await fetch(`${normalizeBaseUrl(options.baseUrl)}/chat/completions`, {
         method: "POST",
         headers: {
           authorization: `Bearer ${options.apiKey}`,
@@ -159,17 +189,17 @@ function lmStudioModel(env: NodeJS.ProcessEnv): LanguageModel {
   return openAiCompatibleModel({
     provider: "lmstudio",
     apiKey: env["LMSTUDIO_API_KEY"] || "lm-studio",
-    baseUrl: env["LMSTUDIO_BASE_URL"] || "http://127.0.0.1:1234/v1",
+    baseUrl: normalizeBaseUrl(env["LMSTUDIO_BASE_URL"] || "http://127.0.0.1:1234/v1"),
     model: env["LMSTUDIO_MODEL"] || env["RABBIT_MODEL_ID"] || "local-model",
   });
 }
 
 async function detectLmStudio(env: NodeJS.ProcessEnv): Promise<LanguageModel | null> {
-  const baseUrl = env["LMSTUDIO_BASE_URL"] || "http://127.0.0.1:1234/v1";
+  const baseUrl = normalizeBaseUrl(env["LMSTUDIO_BASE_URL"] || "http://127.0.0.1:1234/v1");
   const explicit = env["LMSTUDIO_MODEL"] || env["RABBIT_MODEL_ID"];
   if (explicit) return lmStudioModel(env);
   try {
-    const response = await fetch(`${baseUrl.replace(/\/$/, "")}/models`, { signal: AbortSignal.timeout(2000) });
+    const response = await fetch(`${baseUrl}/models`, { signal: AbortSignal.timeout(2000) });
     if (!response.ok) return null;
     const body = (await response.json()) as { data?: { id: string }[] };
     const model = body.data?.[0]?.id;
@@ -214,10 +244,29 @@ function anthropicModel(apiKey: string, model: string): LanguageModel {
 }
 
 function ollamaModel(host: string, model: string): LanguageModel {
+  const base = normalizeBaseUrl(host);
   return {
     id: `ollama:${model}`,
+    async probe() {
+      try {
+        const response = await fetch(`${base}/api/tags`, { signal: AbortSignal.timeout(3000) });
+        if (!response.ok) return { reachable: false, detail: `Ollama answered ${response.status} at ${base}.` };
+        const body = (await response.json()) as { models?: { name: string }[] };
+        const names = body.models?.map((entry) => entry.name) ?? [];
+        const wanted = model.includes(":") ? model : `${model}:latest`;
+        if (!names.includes(wanted) && !names.includes(model)) {
+          return {
+            reachable: false,
+            detail: names.length === 0 ? `Ollama is running at ${base} but has no models pulled. Run: ollama pull ${model}` : `Ollama does not have ${model}; pulled: ${names.join(", ")}.`,
+          };
+        }
+        return { reachable: true, detail: `Ollama reachable with ${model}.` };
+      } catch (error) {
+        return { reachable: false, detail: `Ollama unreachable at ${base}: ${error instanceof Error ? error.message : String(error)}. Start it with: ollama serve` };
+      }
+    },
     async complete(input) {
-      const response = await fetch(`${host.replace(/\/$/, "")}/api/chat`, {
+      const response = await fetch(`${normalizeBaseUrl(host)}/api/chat`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({

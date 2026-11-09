@@ -44,9 +44,11 @@ export function App() {
       .health()
       .then((health) =>
         setStatus(
-          health.model
-            ? `Model ${health.model} is configured.`
-            : "No model configured. Set OPENROUTER_API_KEY, VENICE_API_KEY, LM Studio, Anthropic, OpenAI, or Ollama.",
+          !health.model
+            ? "No model configured. Set OPENROUTER_API_KEY, VENICE_API_KEY, LM Studio, Anthropic, OpenAI, or Ollama."
+            : health.reachable
+              ? `Model ${health.model} is ready.`
+              : `Model ${health.model} is configured but NOT reachable: ${health.detail}`,
         ),
       )
       .catch(() => undefined);

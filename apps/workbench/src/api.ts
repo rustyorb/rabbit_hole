@@ -189,10 +189,10 @@ export const api = {
     return body.dossier;
   },
 
-  async health(): Promise<{ ok: boolean; model: string | null }> {
+  async health(): Promise<{ ok: boolean; model: string | null; reachable: boolean; detail: string }> {
     const response = await fetch("/api/health");
     if (!response.ok) return fail(response);
-    return response.json() as Promise<{ ok: boolean; model: string | null }>;
+    return response.json() as Promise<{ ok: boolean; model: string | null; reachable: boolean; detail: string }>;
   },
 
   async burrow(id: string, subjectId: string): Promise<{ traces: AgentTrace[]; dossier: Dossier }> {

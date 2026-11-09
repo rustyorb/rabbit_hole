@@ -63,7 +63,7 @@ export async function executeTool(
       if (!url) return "No URL was fetched. The tool input had no url.";
       let page;
       try {
-        page = await fetchRemotePage(url, { allowPrivate: options?.allowPrivateFetch });
+        page = await fetchRemotePage(url, options?.allowPrivateFetch ? { allowPrivate: true } : {});
       } catch (error) {
         const message = error instanceof Error ? error.message : "Fetch failed.";
         return `URL fetch refused or failed: ${message}`;

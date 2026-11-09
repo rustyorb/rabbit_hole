@@ -9,10 +9,10 @@ export async function revisitOpenQuestions(input: {
   store: EvidenceStore;
   model: LanguageModel;
   investigationId: string;
-  limit?: number;
-  maxTurns?: number;
-  maxToolCalls?: number;
-  toolOptions?: ToolOptions;
+  limit?: number | undefined;
+  maxTurns?: number | undefined;
+  maxToolCalls?: number | undefined;
+  toolOptions?: ToolOptions | undefined;
 }): Promise<{ traces: AgentTrace[]; targets: string[] }> {
   const dossier = input.store.readInvestigation(input.investigationId);
   if (!dossier) throw new Error("Investigation not found.");

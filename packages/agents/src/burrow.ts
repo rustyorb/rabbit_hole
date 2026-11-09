@@ -8,10 +8,10 @@ export async function investigate(input: {
   model: LanguageModel;
   investigationId: string;
   subjectId: string;
-  depth?: number;
-  maxTurns?: number;
-  maxToolCalls?: number;
-  toolOptions?: ToolOptions;
+  depth?: number | undefined;
+  maxTurns?: number | undefined;
+  maxToolCalls?: number | undefined;
+  toolOptions?: ToolOptions | undefined;
 }): Promise<{ traces: AgentTrace[] }> {
   const dossier = input.store.readInvestigation(input.investigationId);
   if (!dossier) throw new Error("Investigation not found.");
@@ -65,7 +65,7 @@ export async function investigate(input: {
         input.store,
         input.model,
         input.investigationId,
-        task.role === "adjudicator" ? "investigator" : task.role,
+        task.role === "adjudicator" || task.role === "planner" ? "investigator" : task.role,
         task.objective,
         context,
         lane,

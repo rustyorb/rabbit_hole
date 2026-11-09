@@ -1,5 +1,18 @@
 import { describe, expect, test } from "vitest";
-import { modelFromEnv } from "../src/model.js";
+import { modelFromEnv, normalizeBaseUrl } from "../src/model.js";
+
+describe("normalizeBaseUrl", () => {
+  test("adds a scheme to bare host:port like OLLAMA_HOST=127.0.0.1:11434", () => {
+    expect(normalizeBaseUrl("127.0.0.1:11434")).toBe("http://127.0.0.1:11434");
+    expect(normalizeBaseUrl("localhost:1234/v1/")).toBe("http://localhost:1234/v1");
+    expect(normalizeBaseUrl("https://openrouter.ai/api/v1/")).toBe("https://openrouter.ai/api/v1");
+  });
+
+  test("ollama host without scheme yields a fetchable model id", () => {
+    const model = modelFromEnv({ OLLAMA_HOST: "127.0.0.1:11434", OLLAMA_MODEL: "llama3.1" });
+    expect(model?.id).toBe("ollama:llama3.1");
+  });
+});
 
 describe("modelFromEnv", () => {
   test("selects OpenRouter when key is set", () => {

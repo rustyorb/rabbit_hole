@@ -26,7 +26,11 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
     return c.json({ error: "internal", message: "Ledger request failed." }, 500);
   });
 
-  app.get("/api/health", (c) => c.json({ ok: true, model: model?.id ?? null }));
+  app.get("/api/health", async (c) => {
+    if (!model) return c.json({ ok: true, model: null, reachable: false, detail: "No model configured." });
+    const probe = model.probe ? await model.probe() : { reachable: true, detail: "Configured (not probed)." };
+    return c.json({ ok: true, model: model.id, reachable: probe.reachable, detail: probe.detail });
+  });
 
   app.get("/api/search", (c) => {
     const kind = c.req.query("kind");

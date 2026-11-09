@@ -703,8 +703,8 @@ export class EvidenceStore {
   refineHypothesis(input: {
     investigationId: string;
     hypothesisId: string;
-    falsificationCriteria?: string;
-    supportClaimIds?: string[];
+    falsificationCriteria?: string | undefined;
+    supportClaimIds?: string[] | undefined;
   }): void {
     this.requireInvestigation(input.investigationId);
     const dossier = this.readInvestigation(input.investigationId);
@@ -766,18 +766,18 @@ export class EvidenceStore {
     return { scheduleId, nextDueAt };
   }
 
-  addWatch(input: { investigationId: string; subjectId: string; label?: string }): { watchId: string } {
+  addWatch(input: { investigationId: string; subjectId: string; label?: string | undefined }): { watchId: string } {
     this.requireInvestigation(input.investigationId);
     const dossier = this.readInvestigation(input.investigationId);
-    const subject =
-      dossier?.claims.find((item) => item.id === input.subjectId) ??
-      dossier?.entities.find((item) => item.id === input.subjectId) ??
-      dossier?.artifacts.find((item) => item.id === input.subjectId);
-    if (!subject) throw new StoreError("bad_request", "Subject is not in this dossier.");
+    const claim = dossier?.claims.find((item) => item.id === input.subjectId);
+    const entity = dossier?.entities.find((item) => item.id === input.subjectId);
+    const artifact = dossier?.artifacts.find((item) => item.id === input.subjectId);
+    const derivedLabel = claim ? claim.text.slice(0, 80) : entity ? entity.name : artifact ? artifact.title : null;
+    if (derivedLabel === null) throw new StoreError("bad_request", "Subject is not in this dossier.");
     const watchId = this.id();
     const operationId = this.id();
     const recordedAt = this.now();
-    const label = input.label?.trim() || ("text" in subject ? subject.text.slice(0, 80) : "name" in subject ? subject.name : subject.title);
+    const label = input.label?.trim() || derivedLabel;
     this.tx(() => {
       this.appendOperation(operationId, input.investigationId, "frontier.watch", "completed", `Watch ${label}`, null, recordedAt);
       this.append({

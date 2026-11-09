@@ -11,9 +11,9 @@ export async function conveneTribunal(input: {
   model: LanguageModel;
   investigationId: string;
   claimId: string;
-  maxTurns?: number;
-  maxToolCalls?: number;
-  toolOptions?: ToolOptions;
+  maxTurns?: number | undefined;
+  maxToolCalls?: number | undefined;
+  toolOptions?: ToolOptions | undefined;
 }): Promise<{ traces: AgentTrace[] }> {
   const dossier = input.store.readInvestigation(input.investigationId);
   if (!dossier) throw new Error("Investigation not found.");

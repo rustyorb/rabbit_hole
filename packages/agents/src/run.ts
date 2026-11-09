@@ -33,8 +33,8 @@ export async function runAgent(input: {
   objective: string;
   context: string;
   budget: BudgetMeter;
-  taskId?: string;
-  toolOptions?: ToolOptions;
+  taskId?: string | undefined;
+  toolOptions?: ToolOptions | undefined;
 }): Promise<AgentTrace> {
   const taskId = input.taskId ?? randomUUID();
   const messages: { role: "user" | "assistant"; content: string }[] = [
