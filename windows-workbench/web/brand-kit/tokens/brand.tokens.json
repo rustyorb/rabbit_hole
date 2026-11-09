@@ -1,0 +1,127 @@
+{
+  "name": "rabbit//hole",
+  "edition": "03",
+  "date": "2026-11-09",
+  "status": "Approved production identity; locked by the user on 2026-11-09",
+  "colorSpace": "sRGB",
+  "colors": {
+    "black": "#000000",
+    "background": "#050505",
+    "surface": "#101010",
+    "raised": "#191919",
+    "border": "#303030",
+    "white": "#f8f5ef",
+    "muted": "#b6b2ac",
+    "orange": "#f15a24",
+    "orangeHover": "#ff743f",
+    "error": "#ffb0a1"
+  },
+  "typography": {
+    "family": [
+      "Outfit",
+      "Segoe UI",
+      "sans-serif"
+    ],
+    "sourceFamily": [
+      "Consolas",
+      "monospace"
+    ],
+    "availableWeightRange": [
+      100,
+      900
+    ],
+    "weights": {
+      "body": 400,
+      "control": 500,
+      "heading": 650,
+      "display": 700
+    },
+    "sizesPx": {
+      "display": [
+        44,
+        100
+      ],
+      "title": 44,
+      "section": 38,
+      "body": 18,
+      "control": 15,
+      "caption": 13
+    },
+    "lineHeight": {
+      "display": 1.08,
+      "heading": 1.15,
+      "body": 1.55
+    }
+  },
+  "spacingPx": [
+    8,
+    12,
+    16,
+    20,
+    24,
+    32,
+    48,
+    56,
+    64
+  ],
+  "radiusPx": {
+    "control": 8,
+    "panel": 12,
+    "composer": 16
+  },
+  "layout": {
+    "maxContentWidthPx": 1536,
+    "desktopGutterPx": 48,
+    "mobileGutterPx": 20,
+    "breakpointsPx": [
+      720,
+      950,
+      1200,
+      1600
+    ]
+  },
+  "wordmark": {
+    "dark": "assets/wordmark-dark.svg",
+    "light": "assets/wordmark-light.svg",
+    "darkPng": "assets/wordmark-dark.png",
+    "lightPng": "assets/wordmark-light.png",
+    "viewBox": [
+      0,
+      0,
+      568.49,
+      99.27
+    ],
+    "darkRasterSizePx": [
+      570,
+      100
+    ],
+    "lightRasterSizePx": [
+      2280,
+      398
+    ],
+    "darkSource": {
+      "svg": "Asset 3dark.svg",
+      "png": "Asset 3dark.png",
+      "lettering": "#ffffff"
+    },
+    "transparent": true,
+    "status": "approved",
+    "clearSpaceSvgUnits": 15,
+    "appWidthsPx": {
+      "desktop": 280,
+      "narrowDesktop": 240,
+      "tablet": 230,
+      "mobile": 250
+    },
+    "preserveOriginalPaths": true
+  },
+  "symbol": {
+    "svg": "assets/bunny.svg",
+    "png": "assets/bunny.png",
+    "rasterSizePx": [
+      256,
+      256
+    ],
+    "geometry": "Original bunny path, unchanged"
+  }
+}

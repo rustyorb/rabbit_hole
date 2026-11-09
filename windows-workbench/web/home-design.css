@@ -1,0 +1,176 @@
+@property --motion-scale-x { syntax: '<number>'; initial-value: 1; inherits: false; }
+@property --motion-scale-y { syntax: '<number>'; initial-value: 1; inherits: false; }
+@property --motion-translate-y { syntax: '<number>'; initial-value: 0; inherits: false; }
+
+@layer brand {
+  .site-header--home {
+    position: relative;
+    background: var(--bg);
+  }
+
+  .site-header--home::after {
+    content: "";
+    position: absolute;
+    inset: auto 48px 0;
+    border-bottom: 1px solid #2d2c29;
+  }
+
+  .wordmark-art {
+    display: block;
+    position: relative;
+  }
+
+  /* Figma 1:24. The two image layers are cut from the supplied dark SVG. */
+  .wordmark-art .wordmark-bunny {
+    position: absolute;
+    top: -0.00792%;
+    left: 75.36984%;
+    width: 10.17501%;
+    transform-origin: center;
+    transform: translateY(calc(var(--motion-translate-y) * 1px))
+      scale(var(--motion-scale-x), var(--motion-scale-y));
+    animation: kf_1_24_--motion-scale-x_0 2s linear infinite,
+      kf_1_24_--motion-scale-y_0 2s linear infinite,
+      kf_1_24_--motion-translate-y_0 2s linear infinite;
+  }
+
+  .home-main {
+    padding-top: 64px;
+    padding-bottom: 40px;
+  }
+
+  .home-intro {
+    grid-template-columns: minmax(0, 944fr) minmax(0, 432fr);
+    gap: 64px;
+  }
+
+  .start-section h1 {
+    font-size: clamp(48px, 6vw, 100px);
+    letter-spacing: -.04em;
+    margin-bottom: 16px;
+  }
+
+  .intro-copy { font-size: 25px; color: #cdc8bf; }
+
+  .start-composer {
+    padding: 32px;
+    background: #121210;
+    border-color: #605449;
+    border-radius: 16px;
+  }
+
+  .start-composer > label { font-size: 23px; line-height: 32px; }
+  .start-composer textarea {
+    min-height: 220px;
+    padding: 22px 24px;
+    background: #090909;
+    border-color: #4c4840;
+    font-size: 25px;
+    line-height: 36px;
+  }
+
+  .start-composer textarea::placeholder { color: #b6b2a9; }
+  .composer-actions { margin-top: 24px; }
+  .composer-actions button { padding: 18px 20px; font-size: 20px; }
+  .composer-actions .primary { font-size: 21px; }
+  .start-caption { margin-top: 16px; font-size: 20px; color: #b6b2a9; }
+
+  .flow-guide { border-left: 1px solid #30302d; padding: 26px 0 0 32px; align-self: start; }
+  .flow-guide h2 { font-size: 32px; line-height: 40px; letter-spacing: -.6px; }
+  .flow-guide ol { margin-top: 32px; gap: 28px; }
+  .flow-guide li { grid-template-columns: 40px minmax(0,1fr); gap: 18px; }
+  .step-number { font-size: 28px; line-height: 36px; letter-spacing: -.5px; }
+  .flow-guide h3 { font-size: 25px; line-height: 32px; letter-spacing: -.65px; margin-bottom: 8px; }
+  .flow-guide p { font-size: 20px; line-height: 29px; color: #b6b2a9; }
+
+  .investigation-list { border-color: #35332e; margin-top: 64px; padding-top: 32px; }
+  .investigation-list > h2 { font-size: 38px; line-height: 48px; margin-bottom: 24px; }
+  .investigation-cards { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 24px; }
+  .investigation-row {
+    grid-template-columns: minmax(0,1fr);
+    grid-template-rows: minmax(96px,auto) auto 1fr;
+    align-items: start;
+    gap: 16px;
+    min-height: 280px;
+    padding: 27px;
+    background: #111110;
+    border: 1px solid #35332e;
+    border-radius: 12px;
+  }
+  .investigation-row strong { font-size: 27px; line-height: 34px; }
+  .investigation-row > span { grid-column: 1; grid-row: 2; font-size: 20px; line-height: 29px; color: #b6b2a9; }
+  .investigation-row > .icon { grid-column: 1; grid-row: 3; justify-self: end; align-self: end; }
+  .investigation-row:hover { background: #191919; }
+  .home-footer { margin-top: 36px; font-size: 18px; color: #b6b2a9; }
+
+  @media (max-width: 1200px) {
+    .site-header--home::after { inset-inline: 32px; }
+    .home-main { padding-top: 48px; }
+    .home-intro { gap: 36px; }
+    .intro-copy, .start-composer textarea { font-size: 21px; }
+    .start-composer { padding: 24px; }
+    .composer-actions button, .composer-actions .primary { font-size: 16px; padding: 12px 14px; }
+    .start-caption, .flow-guide p, .investigation-row > span { font-size: 17px; line-height: 1.45; }
+    .flow-guide { padding-left: 24px; }
+    .flow-guide h3, .investigation-row strong { font-size: 22px; line-height: 1.3; }
+    .investigation-row { padding: 22px; }
+  }
+
+  @media (max-width: 950px) {
+    .site-header--home::after { inset-inline: 24px; }
+    .home-intro { grid-template-columns: minmax(0,1fr); }
+    .flow-guide { border: 0; border-top: 1px solid #30302d; padding: 24px 0 0; }
+    .investigation-list { margin-top: 40px; }
+    .investigation-cards { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; }
+    .investigation-row { min-height: 220px; grid-template-rows: minmax(64px,auto) auto 1fr; }
+  }
+
+  @media (max-width: 720px) {
+    .site-header--home::after { inset-inline: 20px; }
+    .home-main { padding-top: 32px; }
+    .start-section h1 { font-size: 44px; }
+    .intro-copy, .start-composer textarea { font-size: 18px; line-height: 1.5; }
+    .start-composer { padding: 18px; }
+    .start-composer > label { font-size: 18px; line-height: 1.4; }
+    .start-composer textarea { min-height: 152px; padding: 16px; }
+    .composer-actions { margin-top: 16px; }
+    .start-caption, .home-footer { font-size: 14px; }
+    .flow-guide h2, .investigation-list > h2 { font-size: 30px; line-height: 1.25; }
+    .flow-guide ol { gap: 24px; margin-top: 24px; }
+    .investigation-cards { grid-template-columns: minmax(0,1fr); }
+    .investigation-row { min-height: 0; grid-template-rows: auto auto 1fr; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .wordmark-art .wordmark-bunny { animation: none; transform: none; }
+  }
+}
+
+@keyframes kf_1_24_--motion-scale-x_0 {
+0% { --motion-scale-x: 1; }
+17.5% { animation-timing-function: ease-in-out; --motion-scale-x: 1; }
+23.5% { animation-timing-function: ease-out; --motion-scale-x: 1.045; }
+30.5% { animation-timing-function: ease-out; --motion-scale-x: 0.98; }
+39% { animation-timing-function: ease-out; --motion-scale-x: 1; }
+47.5% { animation-timing-function: ease-out; --motion-scale-x: 1.045; }
+62.5% { --motion-scale-x: 1; }
+100% { --motion-scale-x: 1; }
+} @keyframes kf_1_24_--motion-scale-y_0 {
+0% { --motion-scale-y: 1; }
+17.5% { animation-timing-function: ease-in-out; --motion-scale-y: 1; }
+23.5% { animation-timing-function: ease-out; --motion-scale-y: 0.95; }
+30.5% { animation-timing-function: ease-out; --motion-scale-y: 1.035; }
+39% { animation-timing-function: ease-out; --motion-scale-y: 1; }
+47.5% { animation-timing-function: ease-out; --motion-scale-y: 0.96; }
+62.5% { --motion-scale-y: 1; }
+100% { --motion-scale-y: 1; }
+} @keyframes kf_1_24_--motion-translate-y_0 {
+0% { --motion-translate-y: 0; }
+17.5% { animation-timing-function: ease-in-out; --motion-translate-y: 0; }
+23.5% { animation-timing-function: ease-out; --motion-translate-y: 1.2; }
+34.5% { animation-timing-function: ease-in; --motion-translate-y: -6; }
+45.5% { animation-timing-function: ease-out; --motion-translate-y: 0; }
+52% { animation-timing-function: ease-out; --motion-translate-y: 0.7; }
+62.5% { --motion-translate-y: 0; }
+100% { --motion-translate-y: 0; }
+}

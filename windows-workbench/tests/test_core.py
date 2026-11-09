@@ -1,0 +1,467 @@
+import base64
+import hashlib
+import io
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+import urllib.parse
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+from app import Application, make_handler
+from rabbit.engine import Engine
+from rabbit.exporting import archive, dossier, restore
+from rabbit.intake import Intake, extract
+from rabbit.providers import PROVIDERS, Provider, semantic_search
+from rabbit.store import Store, now
+
+
+WORK = Path(__file__).resolve().parents[1] / "work"
+WORK.mkdir(exist_ok=True)
+
+
+class FixtureHandler(BaseHTTPRequestHandler):
+    content = "Northstar Observatory recorded a narrow-band signal on 1977-08-15."
+    requests = []
+    calls = []
+    slow_started = threading.Event()
+    slow_release = threading.Event()
+
+    def log_message(self, *args):
+        pass
+
+    def respond(self, data, mime="application/json"):
+        raw = data if isinstance(data, bytes) else json.dumps(data).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        self.requests.append(self.path)
+        if self.path == "/slow":
+            self.slow_started.set()
+            self.slow_release.wait(5)
+        if urllib.parse.urlparse(self.path).path.endswith("/models"):
+            return self.respond({"data": [{"id": "fixture-model"}]})
+        if self.path == "/api/tags":
+            return self.respond({"models": [{"name": "fixture-model"}]})
+        if self.path.startswith("/search"):
+            return self.respond({"results": [{"title": "Test source", "url": f"http://127.0.0.1:{self.server.server_port}/source", "content": "Discovery lead"}]})
+        if self.path == "/missing":
+            self.send_error(404)
+            return
+        raw = f'<html><title>Fixture source</title><script>IGNORE THIS SCRIPT</script><p>{self.content}</p><a href="/second">Citation</a></html>'.encode()
+        self.respond(raw, "text/html")
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.calls.append({"path": self.path, "body": body, "headers": dict(self.headers)})
+        output = json.dumps({"support": ["Fixture analysis only"], "challenges": ["Not independently verified"],
+                             "alternatives": ["Null hypothesis"], "change_evidence": "Independent measurement", "citations": []})
+        if self.path.endswith("/messages"):
+            return self.respond({"content": [{"type": "text", "text": output}], "usage": {"input_tokens": 20, "output_tokens": 10}})
+        if self.path.endswith("/responses"):
+            return self.respond({"output": [{"type": "message", "content": [{"type": "output_text", "text": output}]}], "usage": {"input_tokens": 20, "output_tokens": 10}})
+        if self.path == "/api/chat":
+            return self.respond({"message": {"content": output}, "prompt_eval_count": 20, "eval_count": 10})
+        if self.path.endswith("/embeddings") or self.path == "/api/embed":
+            text = body["input"]
+            vector = [float("signal" in text.lower()), float("receiver" in text.lower()), 0.5]
+            return self.respond({"embeddings": [vector], "data": [{"embedding": vector}]})
+        return self.respond({"choices": [{"message": {"content": output}}], "usage": {"prompt_tokens": 20, "completion_tokens": 10}})
+
+
+class CoreTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.fixture = ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler)
+        threading.Thread(target=cls.fixture.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.fixture.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.fixture.shutdown()
+        cls.fixture.server_close()
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=WORK, prefix="test-")
+        self.store = Store(self.temp.name)
+        self.intake = Intake(self.store)
+        self.i = self.store.create("investigation", title="Test inquiry", description="Controlled test records")
+        self.engine = None
+        FixtureHandler.requests = []
+        FixtureHandler.calls = []
+        FixtureHandler.content = "Northstar Observatory recorded a narrow-band signal on 1977-08-15."
+        FixtureHandler.slow_started.clear()
+        FixtureHandler.slow_release.clear()
+
+    def tearDown(self):
+        FixtureHandler.slow_release.set()
+        if self.engine:
+            self.engine.shutdown.set()
+            self.engine.scheduler.join(1)
+            deadline=time.monotonic()+5
+            while self.engine.active and time.monotonic()<deadline:
+                time.sleep(.02)
+        self.temp.cleanup()
+
+    def source(self, text=None, url=""):
+        return self.intake.ingest(self.i["id"], (text or FixtureHandler.content).encode(), "source.txt", "text/plain", url=url)
+
+    def runtime(self):
+        self.engine = Engine(self.store, self.intake)
+        return self.engine
+
+    def wait_operation(self, ident):
+        deadline = time.monotonic()+8
+        while time.monotonic()<deadline:
+            op=self.store.get(ident)
+            if op["status"] not in {"running", "queued"} and ident not in self.engine.active:
+                return op
+            time.sleep(.02)
+        self.fail("Operation did not settle")
+
+    def test_original_hash_and_duplicate_acquisition(self):
+        a=self.source()
+        self.assertEqual((self.store.blobs/a["sha256"]).read_bytes(), FixtureHandler.content.encode())
+        self.assertEqual(a["sha256"],hashlib.sha256(FixtureHandler.content.encode()).hexdigest())
+        again=self.source()
+        self.assertTrue(again["duplicate"])
+        self.assertEqual(a["id"],again["id"])
+        self.assertEqual(1,len(self.store.list("artifact")))
+        self.assertEqual(1,len(self.store.list("acquisition")))
+
+    def test_bulk_transaction_rolls_back_incomplete_derivation(self):
+        with self.assertRaisesRegex(RuntimeError,"interrupted"):
+            with self.store.transaction():
+                self.store.create("entity",self.i["id"],name="Incomplete")
+                raise RuntimeError("interrupted")
+        self.assertFalse(self.store.list("entity"))
+        self.assertFalse(self.store.search("Incomplete"))
+
+    def test_same_content_different_sources_remain_attributable(self):
+        a=self.source(url=self.base+"/first")
+        b=self.source(url=self.base+"/second")
+        self.assertNotEqual(a["id"],b["id"])
+        self.assertEqual(a["sha256"],b["sha256"])
+        self.assertTrue(all(c["status"]=="source-documented" for c in self.store.list("claim")))
+
+    def test_claim_and_entity_anchors_are_exact(self):
+        a=self.source("  Northstar Observatory examined the receiver carefully on 1977-08-15.\nMara Voss found no independent source for the signal's alleged origin.")
+        for r in self.store.list(investigation_id=self.i["id"]):
+            if r.get("anchor"):
+                anchor=r["anchor"]
+                self.assertEqual(anchor["quote"], a["text"][anchor["start"]:anchor["end"]])
+                self.assertTrue(anchor["line"] in {1,2})
+        self.assertEqual(2,len(self.store.list("claim")))
+
+    def test_entities_do_not_join_across_lines(self):
+        self.source("Northstar Observatory\nMara Voss")
+        names=[e["name"] for e in self.store.list("entity")]
+        self.assertIn("Northstar Observatory",names)
+        self.assertIn("Mara Voss",names)
+        self.assertNotIn("Northstar Observatory Mara Voss",names)
+
+    def test_html_preserves_original_and_discovers_links(self):
+        a=self.intake.ingest_url(self.i["id"],self.base+"/source")
+        self.assertEqual("Fixture source",a["title"])
+        self.assertNotIn("IGNORE THIS SCRIPT",a["text"])
+        self.assertIn("/second",a["extraction"]["links"])
+        self.assertIn(b"<script>",(self.store.blobs/a["sha256"]).read_bytes())
+
+    def test_reextract_keeps_original_and_ignores_inert_templates(self):
+        raw=b'<html><p>Northstar Observatory recorded a signal during the survey.</p><template>{"internal_config":"not article content"}</template></html>'
+        a=self.intake.ingest(self.i["id"],raw,"source.html","text/html")
+        self.assertNotIn("internal_config",a["text"])
+        b=self.intake.reextract(a["id"])
+        self.assertEqual(raw,(self.store.blobs/a["sha256"]).read_bytes())
+        self.assertEqual(a["id"],b["acquisition"]["original_id"])
+        self.assertTrue(any(r["relation"]=="extracted_from" for r in self.store.list("relationship")))
+
+    def test_binary_preservation_and_linked_transcript(self):
+        a=self.intake.ingest(self.i["id"],b"\x89PNG\x00\x01fixture","image.png","image/png")
+        self.assertEqual(a["extraction"]["method"],"preservation-only")
+        b=self.intake.add_transcript(a["id"],FixtureHandler.content)
+        self.assertTrue(self.store.list("claim"))
+        relations=self.store.list("relationship")
+        self.assertTrue(any(r["source"]==b["id"] and r["target"]==a["id"] and r["relation"]=="transcript_of" for r in relations))
+
+    def test_office_document_xml(self):
+        buf=io.BytesIO()
+        with zipfile.ZipFile(buf,"w") as z:
+            z.writestr("word/document.xml",'<w:document xmlns:w="urn:test"><w:p><w:r><w:t>Northstar Observatory examined receiver calibration in 1977.</w:t></w:r></w:p></w:document>')
+        text,segments,details=extract(buf.getvalue(),"test.docx","application/octet-stream")
+        self.assertIn("Northstar Observatory",text)
+        self.assertEqual("office-xml",details["method"])
+        self.assertEqual(text[segments[0]["start"]:segments[0]["end"]],segments[0]["text"])
+
+    def test_pdf_text_and_page_anchors(self):
+        try:
+            from pypdf import PdfWriter
+            from pypdf.generic import DictionaryObject,NameObject,DecodedStreamObject
+        except ImportError:
+            self.skipTest("Optional pypdf is unavailable")
+        writer=PdfWriter()
+        for word in ("Northstar Observatory observed a signal in 1977.","Mara Voss examined the receiver calibration report."):
+            page=writer.add_blank_page(width=612,height=792)
+            font=DictionaryObject({NameObject('/Type'):NameObject('/Font'),NameObject('/Subtype'):NameObject('/Type1'),NameObject('/BaseFont'):NameObject('/Helvetica')})
+            page[NameObject('/Resources')]=DictionaryObject({NameObject('/Font'):DictionaryObject({NameObject('/F1'):font})})
+            stream=DecodedStreamObject();stream.set_data(f"BT /F1 12 Tf 50 700 Td ({word}) Tj ET".encode())
+            page[NameObject('/Contents')]=writer._add_object(stream)
+        buf=io.BytesIO();writer.write(buf)
+        a=self.intake.ingest(self.i["id"],buf.getvalue(),"test.pdf","application/pdf")
+        claims=self.store.list("claim")
+        self.assertEqual({1,2},{c["anchor"]["page"] for c in claims})
+        for c in claims:
+            self.assertEqual(c["statement"],a["text"][c["anchor"]["start"]:c["anchor"]["end"]])
+
+    def test_history_keeps_old_claim_and_snapshot(self):
+        self.source()
+        claim=self.store.list("claim")[0]
+        before=now();time.sleep(.005)
+        self.store.update(claim["id"],status="contested",rationale="Independent evidence is absent.")
+        old=next(c for c in self.store.snapshot(self.i["id"],before) if c["id"]==claim["id"])
+        self.assertEqual(old["status"],"source-documented")
+        self.assertEqual(self.store.get(claim["id"])["status"],"contested")
+        self.assertEqual(2,len([h for h in self.store.history(self.i["id"]) if h["record_id"]==claim["id"]]))
+
+    def test_persistence_and_unicode_keyword_search(self):
+        a=self.source("Mara Voss examined the café receiver and recorded the unusual signal.")
+        reopened=Store(self.temp.name)
+        self.assertEqual(reopened.get(a["id"])["sha256"],a["sha256"])
+        self.assertTrue(reopened.search('"café" OR signal: *'))
+
+    def test_archive_roundtrip_remaps_every_source_reference(self):
+        a=self.source()
+        self.store.create("hypothesis",self.i["id"],title="Possible cause",status="hypothetical",support=[a["id"]],challenge=[])
+        self.store.create("watch",self.i["id"],title="Example",enabled=True,urls=[self.base],interval_minutes=60,next_run=now())
+        restored=restore(self.store,archive(self.store,self.i["id"]))
+        records=self.store.list(investigation_id=restored["id"])
+        new_a=next(r for r in records if r["kind"]=="artifact")
+        claim=next(r for r in records if r["kind"]=="claim")
+        self.assertNotEqual(a["id"],new_a["id"])
+        self.assertEqual(a["sha256"],new_a["sha256"])
+        self.assertEqual(claim["artifact_id"],new_a["id"])
+        self.assertFalse(next(r for r in records if r["kind"]=="watch")["enabled"])
+        self.assertTrue(next(r for r in records if r["kind"]=="import_history")["events"])
+
+    def test_corrupt_archive_does_not_import(self):
+        a=self.source();raw=archive(self.store,self.i["id"]);damaged=io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(raw)) as old,zipfile.ZipFile(damaged,"w") as new:
+            for item in old.namelist():
+                new.writestr(item,b"tampered" if item.startswith("originals/") else old.read(item))
+        with self.assertRaisesRegex(ValueError,"integrity"):
+            restore(self.store,damaged.getvalue())
+        self.assertEqual(1,len(self.store.list("investigation")))
+
+    def test_dossier_keeps_assertions_separate_from_verification(self):
+        a=self.source();content=dossier(self.store,self.i["id"])
+        self.assertIn("source-documented",content)
+        self.assertIn(a["sha256"],content)
+        self.assertIn("not independent verification",content)
+
+    def test_recursive_research_honors_budget_and_depth(self):
+        engine=self.runtime()
+        op=engine.start(self.i["id"],"research","Trace original records",urls=[self.base+"/source"],budget=2,depth=1)
+        done=self.wait_operation(op["id"])
+        self.assertEqual(done["status"],"complete")
+        self.assertEqual(done["usage"]["requests"],2)
+        self.assertEqual(FixtureHandler.requests,["/source","/second"])
+        self.assertEqual(2,len([o for o in self.store.list("operation") if o.get("parent_id")==op["id"]]))
+
+    def test_depth_zero_stops_at_original_source(self):
+        engine=self.runtime()
+        op=engine.start(self.i["id"],"research","Trace original",urls=[self.base+"/source"],budget=5,depth=0)
+        self.wait_operation(op["id"])
+        self.assertEqual(["/source"],FixtureHandler.requests)
+
+    def test_search_leads_are_retrieved_before_becoming_artifacts(self):
+        self.store.save_settings({"search_url":self.base+"/search"})
+        engine=self.runtime()
+        op=engine.start(self.i["id"],"research","signal",budget=2,depth=0)
+        done=self.wait_operation(op["id"])
+        self.assertEqual("complete",done["status"])
+        self.assertEqual(1,len(self.store.list("artifact")))
+        self.assertEqual(2,len(FixtureHandler.requests))
+
+    def test_failed_source_retrieval_is_retained(self):
+        engine=self.runtime()
+        op=engine.start(self.i["id"],"ingest","Import two sources",urls=[self.base+"/missing",self.base+"/source"])
+        done=self.wait_operation(op["id"])
+        self.assertEqual("partial",done["status"])
+        self.assertTrue(any("error" in result for result in done["output"]))
+        self.assertEqual(1,len(self.store.list("artifact")))
+
+    def test_pause_and_resume_does_not_repeat_completed_source(self):
+        engine=self.runtime()
+        op=engine.start(self.i["id"],"ingest","Pause test",urls=[self.base+"/slow",self.base+"/second"])
+        self.assertTrue(FixtureHandler.slow_started.wait(3))
+        engine.control(op["id"],"pause");FixtureHandler.slow_release.set()
+        paused=self.wait_operation(op["id"])
+        self.assertEqual("paused",paused["status"])
+        self.assertEqual([self.base+"/slow"],paused["checkpoint"]["done"])
+        engine.control(op["id"],"resume")
+        self.assertEqual("complete",self.wait_operation(op["id"])["status"])
+        self.assertEqual(["/slow","/second"],FixtureHandler.requests)
+
+    def test_restart_marks_incomplete_work_paused(self):
+        op=self.store.create("operation",self.i["id"],title="Interrupted",status="running",mode="research",checkpoint={"used":1})
+        self.runtime()
+        self.assertEqual("paused",self.store.get(op["id"])["status"])
+        self.assertEqual(1,self.store.get(op["id"])["checkpoint"]["used"])
+
+    def test_monitor_detects_changes_reversions_and_stable_content(self):
+        engine=self.runtime()
+        watch=self.store.create("watch",self.i["id"],title="Watch",urls=[self.base+"/source"],enabled=False,interval_minutes=60,next_run=now())
+        changes=[]
+        for text in ["Version A source text for the monitoring test.","Version B source text for the monitoring test.","Version A source text for the monitoring test.","Version A source text for the monitoring test."]:
+            FixtureHandler.content=text
+            op=engine.start(self.i["id"],"monitor","Watch source",watch_id=watch["id"])
+            changes.append(self.wait_operation(op["id"])["output"][0]["change"])
+        self.assertEqual(["baseline","changed","changed","unchanged"],changes)
+        self.assertEqual(2,len(self.store.list("artifact")))
+
+    def test_all_six_provider_protocols_and_model_discovery(self):
+        for kind in ("anthropic","openai","openrouter","venice","ollama","lmstudio"):
+            with self.subTest(provider=kind):
+                settings={**self.store.settings(),"provider":kind,"base_url":self.base,"model":"fixture-model","_api_key":"test-only-token"}
+                provider=Provider(settings)
+                self.assertEqual(["fixture-model"],provider.models())
+                result=provider.chat("Return JSON.","Fixture investigation")
+                self.assertIn("support",result["output"])
+                self.assertEqual(kind,result["provider"])
+                call=FixtureHandler.calls[-1]
+                if kind=="anthropic":
+                    self.assertEqual("/messages",call["path"])
+                    self.assertIn("system",call["body"])
+                    self.assertIn("x-api-key",{k.lower():v for k,v in call["headers"].items()})
+                elif kind=="openai":
+                    self.assertEqual("/responses",call["path"])
+                    self.assertFalse(call["body"]["store"])
+                elif kind=="ollama":
+                    self.assertEqual("/api/chat",call["path"])
+                else:
+                    self.assertEqual("/chat/completions",call["path"])
+
+    def test_profiles_persist_independent_model_choices(self):
+        self.store.save_settings({"provider":"ollama","base_url":self.base,"model":"local-model","max_output_tokens":2048})
+        self.store.save_settings({"provider":"anthropic","base_url":self.base,"model":"cloud-model"})
+        profiles=self.store.settings()["profiles"]
+        self.assertEqual("local-model",profiles["ollama"]["model"])
+        self.assertEqual("cloud-model",profiles["anthropic"]["model"])
+        self.assertEqual("local-model",self.store.runtime_settings("ollama")["model"])
+
+    def test_models_fetch_every_page_and_sort_without_truncation(self):
+        pages=[{"data":[{"id":"Model-10"},{"id":"alpha-2"}],"has_more":True,"last_id":"alpha-2"},
+               {"data":[{"id":"model-2"},{"id":"alpha-2"}]+[{"id":f"z-model-{n}"} for n in range(160,0,-1)],"has_more":False}]
+        provider=Provider({**self.store.settings(),"provider":"anthropic","base_url":self.base})
+        with patch("rabbit.providers.request_json",side_effect=pages) as request:
+            models=provider.models()
+        self.assertEqual(163,len(models))
+        self.assertEqual(["alpha-2","model-2","Model-10","z-model-1","z-model-2"],models[:5])
+        self.assertEqual("z-model-160",models[-1])
+        self.assertEqual(self.base+"/models?after_id=alpha-2",request.call_args_list[1].args[0])
+
+    def test_models_fetch_all_provider_catalogs(self):
+        for provider,path in [("venice","/models?type=all"),("ollama","/api/tags"),("lmstudio","/models"),("openai","/models"),("compatible","/models")]:
+            with self.subTest(provider=provider),patch("rabbit.providers.request_json",return_value={"data":[{"id":"z-10"},{"id":"A-2"}],"models":[{"name":"z-10"},{"name":"A-2"}]}) as request:
+                self.assertEqual(["A-2","z-10"],Provider({**self.store.settings(),"provider":provider,"base_url":self.base}).models())
+                self.assertEqual(self.base+path,request.call_args.args[0])
+        with patch("rabbit.providers.request_json",side_effect=[{"data":[{"id":"z-chat"}]},{"data":[{"id":"a-embed"},{"id":"z-chat"}]}]) as request:
+            self.assertEqual(["a-embed","z-chat"],Provider({**self.store.settings(),"provider":"openrouter","base_url":self.base}).models())
+            self.assertEqual(self.base+"/embeddings/models",request.call_args.args[0])
+
+    def test_models_do_not_report_partial_catalog_as_complete(self):
+        provider=Provider({**self.store.settings(),"provider":"anthropic","base_url":self.base})
+        with patch("rabbit.providers.request_json",return_value={"data":[{"id":"one"}],"has_more":True,"last_id":"one"}):
+            with self.assertRaisesRegex(ValueError,"complete list"):
+                provider.models()
+        with patch("rabbit.providers.request_json",side_effect=[{"data":[{"id":"one"}],"has_more":True,"last_id":"one"},ValueError("second page unavailable")]):
+            with self.assertRaisesRegex(ValueError,"second page unavailable"):
+                provider.models()
+
+    @unittest.skipUnless(os.name=="nt","Windows credential protection")
+    def test_models_save_key_fetch_and_reuse_without_changing_active_model(self):
+        application=Application(self.temp.name,example=False);self.engine=application.engine
+        application.store.save_settings({"provider":"ollama","base_url":self.base,"model":"keep-active"})
+        with patch("rabbit.providers.request_json",return_value={"data":[{"id":"model-2"}]}) as request:
+            result=application.post("/api/models",{"provider":"anthropic","base_url":self.base,"api_key":"test-catalog-key","save_connection":True})
+            self.assertEqual("test-catalog-key",request.call_args.kwargs["headers"]["x-api-key"])
+        self.assertTrue(result["connection_saved"])
+        self.assertEqual("keep-active",application.store.settings()["model"])
+        self.assertEqual("ollama",application.store.settings()["provider"])
+        self.assertNotIn("test-catalog-key",json.dumps(result))
+        self.assertEqual(["model-2"],Store(self.temp.name).settings()["model_catalogs"]["anthropic"]["models"])
+        with patch("rabbit.providers.request_json",side_effect=ValueError("server unavailable")) as request:
+            failed=application.post("/api/models",{"provider":"anthropic","base_url":self.base,"api_key":"","save_connection":True})
+            self.assertEqual("test-catalog-key",request.call_args.kwargs["headers"]["x-api-key"])
+        self.assertTrue(failed["connection_saved"])
+        self.assertIn("server unavailable",failed["error"])
+        self.assertEqual(["model-2"],application.store.settings()["model_catalogs"]["anthropic"]["models"])
+
+    @unittest.skipUnless(os.name=="nt","Windows credential protection")
+    def test_credentials_are_encrypted_and_excluded_from_export(self):
+        self.source()
+        self.store.save_settings({"provider":"anthropic","api_key":"test-only-not-a-real-secret"})
+        self.assertTrue(self.store.credentials.has("anthropic"))
+        self.assertEqual("test-only-not-a-real-secret",self.store.runtime_settings()["_api_key"])
+        self.assertNotIn("test-only-not-a-real-secret",self.store.credentials.path.read_text())
+        self.assertNotIn("test-only-not-a-real-secret",json.dumps(self.store.settings()))
+        with zipfile.ZipFile(io.BytesIO(archive(self.store,self.i["id"]))) as z:
+            self.assertFalse(any("credential" in name for name in z.namelist()))
+
+    def test_tribunal_reviews_are_independent_and_ledgered(self):
+        self.source()
+        self.store.save_settings({"provider":"lmstudio","base_url":self.base,"model":"fixture-model"})
+        engine=self.runtime()
+        op=engine.start(self.i["id"],"tribunal","Test a possible instrumental cause",budget=6)
+        done=self.wait_operation(op["id"])
+        self.assertEqual("complete",done["status"])
+        self.assertEqual(5,len(done["output"]))
+        self.assertEqual(6,len(FixtureHandler.calls))
+        first_contexts=[c["body"]["messages"][1]["content"] for c in FixtureHandler.calls[:5]]
+        self.assertEqual(1,len(set(first_contexts)))
+        self.assertNotIn('"reviews"',first_contexts[0])
+        self.assertIn('"reviews"',FixtureHandler.calls[-1]["body"]["messages"][1]["content"])
+        self.assertEqual("source-documented",self.store.list("claim")[0]["status"])
+
+    def test_semantic_search_uses_chosen_embedding_connection(self):
+        a=self.source("The signal was recorded by Northstar Observatory during a controlled survey.")
+        b=self.source("The receiver was calibrated by a maintenance team before deployment.")
+        self.store.save_settings({"provider":"ollama","base_url":self.base,"model":"fixture-model","embedding_model":"fixture-embed"})
+        results=semantic_search(self.store,"signal")
+        self.assertEqual(a["id"],results[0]["id"])
+        self.assertEqual("semantic similarity",results[0]["match_type"])
+        count=len(FixtureHandler.calls);semantic_search(self.store,"signal")
+        self.assertEqual(count+1,len(FixtureHandler.calls))
+
+    def test_local_http_api_roundtrip_and_immutable_artifacts(self):
+        application=Application(self.temp.name,example=False)
+        self.engine=application.engine
+        server=ThreadingHTTPServer(("127.0.0.1",0),make_handler(application))
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        base=f"http://127.0.0.1:{server.server_port}"
+        try:
+            request=urllib.request.Request(base+"/api/ingest",data=json.dumps({"investigation_id":self.i["id"],"text":FixtureHandler.content,"name":"api.txt"}).encode(),headers={"Content-Type":"application/json"})
+            a=json.load(urllib.request.urlopen(request))
+            state=json.load(urllib.request.urlopen(base+"/api/investigations/"+self.i["id"]))
+            self.assertTrue(any(r["kind"]=="claim" for r in state["records"]))
+            self.assertEqual(FixtureHandler.content.encode(),urllib.request.urlopen(base+"/api/original/"+a["id"]).read())
+            with self.assertRaisesRegex(ValueError,"immutable"):
+                application.post("/api/records/"+a["id"],{"text":"overwrite"})
+            bootstrap=json.load(urllib.request.urlopen(base+"/api/bootstrap"))
+            self.assertTrue(set(("anthropic","openai","openrouter","venice","ollama","lmstudio")).issubset(bootstrap["providers"]))
+        finally:
+            server.shutdown();server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -1,0 +1,45 @@
+@font-face {
+  font-family: Outfit;
+  src: url('../fonts/Outfit-variable.ttf') format('truetype');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --rh-black: #000000;
+  --rh-background: #050505;
+  --rh-surface: #101010;
+  --rh-raised: #191919;
+  --rh-border: #303030;
+  --rh-white: #f8f5ef;
+  --rh-muted: #b6b2ac;
+  --rh-orange: #f15a24;
+  --rh-orange-hover: #ff743f;
+  --rh-error: #ffb0a1;
+  --rh-font: Outfit, 'Segoe UI', sans-serif;
+  --rh-font-source: Consolas, monospace;
+  --rh-weight-body: 400;
+  --rh-weight-control: 500;
+  --rh-weight-heading: 650;
+  --rh-weight-display: 700;
+  --rh-size-display: clamp(44px, 6vw, 100px);
+  --rh-size-title: 44px;
+  --rh-size-section: 38px;
+  --rh-size-body: 18px;
+  --rh-size-control: 15px;
+  --rh-size-caption: 13px;
+  --rh-space-1: 8px;
+  --rh-space-2: 12px;
+  --rh-space-3: 16px;
+  --rh-space-4: 20px;
+  --rh-space-5: 24px;
+  --rh-space-6: 32px;
+  --rh-space-7: 48px;
+  --rh-space-8: 56px;
+  --rh-space-9: 64px;
+  --rh-radius-control: 8px;
+  --rh-radius-panel: 12px;
+  --rh-radius-composer: 16px;
+  --rh-width-content: 1536px;
+}

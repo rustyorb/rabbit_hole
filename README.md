@@ -2,6 +2,8 @@
 
 Local Foundation workbench: append-only evidence ledger, rule-based epistemic labels, and an **agent workforce** (Burrow / Tribunal / Frontier revisit) that must use tools and leaves a durable trace.
 
+The [Windows investigation workbench](windows-workbench/README.md) is a self-contained desktop edition with the updated rabbit//hole interface, model picker, and optional LAN access. See its README for Windows setup and installer build instructions.
+
 ## Run
 
 ```bash
