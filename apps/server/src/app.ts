@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
-import { conveneTribunal, investigate, revisitOpenQuestions, type LanguageModel } from "@rabbit-hole/agents";
+import { conveneTribunal, investigate, modelConfigHelp, revisitOpenQuestions, type LanguageModel } from "@rabbit-hole/agents";
 import { StoreError, type AsOf, type EvidenceStore } from "@rabbit-hole/evidence";
 import { extractPdfText, extractText } from "@rabbit-hole/ingest";
 
@@ -245,7 +245,7 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
 }
 
 function modelHelp(): string {
-  return "No model is configured. Set ANTHROPIC_API_KEY, OPENAI_API_KEY, or OLLAMA_HOST and restart the ledger.";
+  return `No model is configured. ${modelConfigHelp()}`;
 }
 
 function numberBody(body: Record<string, unknown>, key: string): number | null {

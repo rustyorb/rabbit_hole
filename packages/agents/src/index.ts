@@ -1,4 +1,4 @@
-export { modelFromEnv, modelFromEnvAsync, scriptedModel } from "./model.js";
+export { modelConfigHelp, modelFromEnv, modelFromEnvAsync, scriptedModel } from "./model.js";
 export type { LanguageModel } from "./model.js";
 export { investigate } from "./burrow.js";
 export { conveneTribunal } from "./tribunal.js";

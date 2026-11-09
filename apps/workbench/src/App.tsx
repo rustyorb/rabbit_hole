@@ -38,7 +38,11 @@ export function App() {
     api
       .health()
       .then((health) =>
-        setStatus(health.model ? `Model ${health.model} is configured.` : "No model configured. Set ANTHROPIC_API_KEY, OPENAI_API_KEY, or OLLAMA_HOST."),
+        setStatus(
+          health.model
+            ? `Model ${health.model} is configured.`
+            : "No model configured. Set OPENROUTER_API_KEY, VENICE_API_KEY, LM Studio, Anthropic, OpenAI, or Ollama.",
+        ),
       )
       .catch(() => undefined);
     // Initial load only.

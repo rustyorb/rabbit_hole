@@ -18,10 +18,13 @@ Data lives under `data/` (SQLite ledger + content-addressed blobs).
 
 Set one of:
 
+- **OpenRouter** — `OPENROUTER_API_KEY` (+ `OPENROUTER_MODEL`, optional `OPENROUTER_BASE_URL`, `OPENROUTER_HTTP_REFERER`, `OPENROUTER_APP_TITLE`)
+- **Venice AI** — `VENICE_API_KEY` (+ `VENICE_MODEL`, optional `VENICE_BASE_URL`)
+- **LM Studio** — local OpenAI-compatible server: `LMSTUDIO_BASE_URL` (default `http://127.0.0.1:1234/v1`), optional `LMSTUDIO_MODEL` / `LMSTUDIO_API_KEY` (auto-detects loaded model on startup if unset)
 - `ANTHROPIC_API_KEY` (+ optional `ANTHROPIC_MODEL`)
 - `OPENAI_API_KEY` (+ optional `OPENAI_BASE_URL`, `OPENAI_MODEL`)
-- Local **Ollama** at `http://127.0.0.1:11434` (auto-detected on server start if no other key is set)
-- Or `OLLAMA_HOST` / `RABBIT_MODEL=ollama`
+- Local **Ollama** at `http://127.0.0.1:11434` (auto-detected if LM Studio and explicit keys are absent)
+- `RABBIT_MODEL=openrouter|venice|lmstudio|ollama` to force a provider; `RABBIT_MODEL_ID` overrides the model id where supported
 
 Without a model, ingest/graph/dossier still work; **Investigate**, **Tribunal**, and **Frontier** return `model_unavailable`.
 
