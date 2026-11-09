@@ -168,6 +168,22 @@ describe("agent workforce", () => {
     expect(byRole["adjudicator"]?.status).toBe("completed");
   });
 
+  test("an agent that spent its lane on tools gets one forced finish turn", async () => {
+    const { store, investigationId, claimId, text } = seed();
+    const tool = JSON.stringify({ action: "tool", tool: "search", input: { query: "Kite-4" } });
+    const model = scriptedModel([
+      JSON.stringify({ action: "finish", tasks: [{ role: "investigator", objective: "Read." }], findings: [], uncertainty: "", nextActions: [] }),
+      tool,
+      tool,
+      JSON.stringify({ action: "finish", tasks: [], findings: [{ text, kind: "retrieved", subjectId: claimId }], uncertainty: "", nextActions: [] }),
+    ]);
+    const { traces } = await investigate({ store, model, investigationId, subjectId: claimId, maxTurns: 3, maxToolCalls: 4 });
+    const investigator = traces.find((trace) => trace.role === "investigator");
+    expect(investigator?.status).toBe("completed");
+    expect(investigator?.findings[0]?.kind).toBe("retrieved");
+    expect(investigator?.uncertainty).toContain("forced final turn");
+  });
+
   test("the planner's tasks are the ones that run", async () => {
     const { store, investigationId, claimId } = seed();
     const model = scriptedModel([

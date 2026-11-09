@@ -236,14 +236,21 @@ export const api = {
     return response.json() as Promise<{ traces: AgentTrace[]; dossier: Dossier; targets: string[] }>;
   },
 
-  async tribunal(id: string, claimId: string): Promise<{ traces: AgentTrace[]; dossier: Dossier }> {
+  async tribunal(
+    id: string,
+    claimId: string,
+  ): Promise<{ traces: AgentTrace[]; recordedContradictions: { claimId: string; otherClaimId: string }[]; dossier: Dossier }> {
     const response = await fetch(`/api/investigations/${id}/tribunal`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ claimId, maxTurns: 10, maxToolCalls: 8 }),
+      body: JSON.stringify({ claimId, maxTurns: 14, maxToolCalls: 9 }),
     });
     if (!response.ok) return fail(response);
-    return response.json() as Promise<{ traces: AgentTrace[]; dossier: Dossier }>;
+    return response.json() as Promise<{
+      traces: AgentTrace[];
+      recordedContradictions: { claimId: string; otherClaimId: string }[];
+      dossier: Dossier;
+    }>;
   },
 
   async contradict(id: string, claimId: string, otherClaimId: string): Promise<Dossier> {

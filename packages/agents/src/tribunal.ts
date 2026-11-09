@@ -90,7 +90,9 @@ export async function conveneTribunal(input: {
 
   const known = new Set(dossier.claims.map((item) => item.id));
   const recordedContradictions: { claimId: string; otherClaimId: string }[] = [];
-  for (const pair of adjudicator.contradictions) {
+  const named = adjudicator.contradictions.length > 0 ? adjudicator.contradictions : contradictionsFromText(adjudicator.findings.map((f) => f.text), known);
+  adjudicator.contradictions = named;
+  for (const pair of named) {
     if (!known.has(pair.claimId) || !known.has(pair.otherClaimId)) continue;
     try {
       const result = input.store.recordContradiction(input.investigationId, pair.claimId, pair.otherClaimId, "adjudicator");
@@ -104,4 +106,19 @@ export async function conveneTribunal(input: {
 
 function sharesEntity(a: string[], b: string[]): boolean {
   return a.some((id) => b.includes(id));
+}
+
+/**
+ * Smaller models put the verdict in prose: "Contradictions: [id-a, id-b]". If a finding talks about
+ * contradiction and names exactly two known claim ids, that is the same statement in a different shape.
+ */
+function contradictionsFromText(texts: string[], known: Set<string>): { claimId: string; otherClaimId: string }[] {
+  const pairs: { claimId: string; otherClaimId: string }[] = [];
+  const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+  for (const text of texts) {
+    if (!/contradict|conflict|incompatible/i.test(text)) continue;
+    const ids = [...new Set((text.match(uuid) ?? []).map((id) => id.toLowerCase()))].filter((id) => known.has(id));
+    if (ids.length === 2) pairs.push({ claimId: ids[0]!, otherClaimId: ids[1]! });
+  }
+  return pairs;
 }

@@ -182,8 +182,8 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
         model,
         investigationId: c.req.param("id"),
         claimId,
-        maxTurns: numberBody(body, "maxTurns") ?? 10,
-        maxToolCalls: numberBody(body, "maxToolCalls") ?? 8,
+        maxTurns: numberBody(body, "maxTurns") ?? 12,
+        maxToolCalls: numberBody(body, "maxToolCalls") ?? 9,
         toolOptions,
       });
       store.recordAgentCampaign({
@@ -192,7 +192,11 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
         subjectId: claimId,
         traces: result.traces as unknown as Record<string, unknown>[],
       });
-      return c.json({ traces: result.traces, dossier: store.readInvestigation(c.req.param("id")) });
+      return c.json({
+        traces: result.traces,
+        recordedContradictions: result.recordedContradictions,
+        dossier: store.readInvestigation(c.req.param("id")),
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Tribunal failed.";
       return c.json({ error: "bad_request", message }, 400);

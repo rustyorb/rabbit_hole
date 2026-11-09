@@ -113,38 +113,68 @@ export async function runAgent(input: {
       continue;
     }
 
-    trace.findings = parsed.findings.map((finding) => {
-      if (finding.kind !== "retrieved") return finding;
-      if (retrievedText.includes(finding.text.slice(0, 80))) return finding;
-      return { ...finding, kind: "unverified" as const };
+    return finish(input, trace, taskId, parsed, retrievedText, null);
+  }
+
+  // Graceful stop: the lane is spent, but the agent did gather observations. One forced finish
+  // turn lets it report them instead of discarding the work. It cannot call tools here.
+  if (retrievedText.trim()) {
+    messages.push({
+      role: "user",
+      content: "Your turn budget is spent. Do not call a tool. Reply now with one finish JSON object summarizing what the tool observations showed, what you infer, and what is still open.",
     });
-    trace.uncertainty = parsed.uncertainty;
-    trace.nextActions = parsed.nextActions;
-    trace.tasks = parsed.tasks;
-    trace.contradictions = input.role === "adjudicator" ? parsed.contradictions : [];
-    trace.status = "completed";
-    const summary = trace.findings.map((finding) => `${finding.kind}: ${finding.text}`).join(" | ") || "Finished with no findings.";
-    safeRecord(input, taskId, "agent.finish", summary.slice(0, 400));
-    for (const finding of trace.findings) {
-      if (finding.kind === "retrieved") continue;
-      try {
-        input.store.proposeHypothesis({
-          investigationId: input.investigationId,
-          text: finding.text,
-          subjectId: finding.subjectId,
-          author: input.role,
-          kind: finding.kind === "inference" ? "inference" : "gap",
-        });
-      } catch {
-        trace.uncertainty = `${trace.uncertainty} A finding was not stored because the budget or the ledger refused it.`.trim();
+    try {
+      const raw = await input.model.complete({ system: roleContract(input.role), messages });
+      const parsed = parseAgentAction(raw);
+      if (!("error" in parsed) && parsed.action === "finish") {
+        trace.turns += 1;
+        return finish(input, trace, taskId, parsed, retrievedText, "Finished on a forced final turn after the budget was spent.");
       }
+    } catch {
+      // The model failed on the grace turn; fall through to a plain stop.
     }
-    return trace;
   }
 
   trace.status = "stopped";
   trace.uncertainty = trace.uncertainty || "Stopped because the turn budget was spent.";
   safeRecord(input, taskId, "agent.stop", trace.uncertainty);
+  return trace;
+}
+
+function finish(
+  input: { store: EvidenceStore; investigationId: string; role: AgentRole; model: LanguageModel },
+  trace: AgentTrace,
+  taskId: string,
+  parsed: Extract<ReturnType<typeof parseAgentAction>, { action: "finish" }>,
+  retrievedText: string,
+  note: string | null,
+): AgentTrace {
+  trace.findings = parsed.findings.map((finding) => {
+    if (finding.kind !== "retrieved") return finding;
+    if (retrievedText.includes(finding.text.slice(0, 80))) return finding;
+    return { ...finding, kind: "unverified" as const };
+  });
+  trace.uncertainty = note ? `${parsed.uncertainty} ${note}`.trim() : parsed.uncertainty;
+  trace.nextActions = parsed.nextActions;
+  trace.tasks = parsed.tasks;
+  trace.contradictions = input.role === "adjudicator" ? parsed.contradictions : [];
+  trace.status = "completed";
+  const summary = trace.findings.map((finding) => `${finding.kind}: ${finding.text}`).join(" | ") || "Finished with no findings.";
+  safeRecord(input, taskId, "agent.finish", summary.slice(0, 400));
+  for (const finding of trace.findings) {
+    if (finding.kind === "retrieved") continue;
+    try {
+      input.store.proposeHypothesis({
+        investigationId: input.investigationId,
+        text: finding.text,
+        subjectId: finding.subjectId,
+        author: input.role,
+        kind: finding.kind === "inference" ? "inference" : "gap",
+      });
+    } catch {
+      trace.uncertainty = `${trace.uncertainty} A finding was not stored because the budget or the ledger refused it.`.trim();
+    }
+  }
   return trace;
 }
 

@@ -496,7 +496,7 @@ export function App() {
                 .tribunal(dossier.investigation.id, claimId)
                 .then((result) => {
                   setDossier(result.dossier);
-                  setStatus(`Tribunal finished. ${result.traces.map((trace) => trace.role).join(", ")}`);
+                  setStatus(tribunalStatus(result));
                 })
                 .catch((error: unknown) => setStatus(message(error)));
             }}
@@ -573,7 +573,7 @@ export function App() {
                 .tribunal(dossier.investigation.id, claimId)
                 .then((result) => {
                   setDossier(result.dossier);
-                  setStatus(`Tribunal finished. ${result.traces.map((trace) => trace.role).join(", ")}`);
+                  setStatus(tribunalStatus(result));
                 })
                 .catch((error: unknown) => setStatus(message(error)));
             }}
@@ -1461,4 +1461,15 @@ function download(filename: string, contents: string) {
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : "Something failed.";
+}
+
+function tribunalStatus(result: {
+  traces: { role: string; status: string }[];
+  recordedContradictions: { claimId: string; otherClaimId: string }[];
+}): string {
+  const roles = result.traces.map((trace) => `${trace.role}:${trace.status}`).join(", ");
+  const recorded = result.recordedContradictions.length;
+  return recorded > 0
+    ? `Tribunal finished (${roles}). Adjudicator recorded ${recorded} contradiction${recorded === 1 ? "" : "s"} on the ledger.`
+    : `Tribunal finished (${roles}). No new contradiction recorded.`;
 }
