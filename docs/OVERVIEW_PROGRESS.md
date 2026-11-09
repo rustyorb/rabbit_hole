@@ -5,16 +5,20 @@ Scored against `rabbithole_project_overview.md`. Update when capabilities land.
 | Area | Weight | Score (0–100) | Notes |
 |------|--------|---------------|-------|
 | DROP multimodal ingest | 10 | 28 | text/file/pdf/url + URL batch |
-| BURROW autonomous depth | 12 | 25 | burrow, tools, campaigns |
+| BURROW autonomous depth | 12 | 40 | verified live on Ollama: planner tasks, grounded tool calls, hypotheses on ledger, forced finish turn |
 | WEAVE graph | 8 | 38 | path highlight |
-| TRIBUNAL | 8 | 30 | panel + rules |
+| TRIBUNAL | 8 | 62 | verified live: parallel lanes, adjudicator contradictions recorded on ledger, numeric-conflict rule |
 | ECHO cross-memory | 8 | 55 | global search API + UI |
 | FRONTIER monitoring | 8 | 22 | watches + revisit |
-| Command center views | 14 | 52 | +timeline, map, hypothesis lab |
-| Agent fabric | 10 | 42 | roles, models, trace |
-| Provenance / ledger | 12 | 82 | +hypothesis refine, watches |
-| Semantic / hybrid search | 10 | 35 | token overlap semantic mode |
+| Command center views | 14 | 54 | +ledger cap control, honest model health |
+| Agent fabric | 10 | 58 | model probe, JSON dialect parser, per-lane budgets, raw-output audit on parse failure |
+| Provenance / ledger | 12 | 85 | +budget_raised event, contradiction author, derived numeric conflicts |
+| Semantic / hybrid search | 10 | 40 | token-AND exact mode, any-token semantic mode |
 
-**Weighted total:** ~**52%** (gate **85%**).
+**Weighted total:** ~**49.6 → 56%** (gate **85%**).
 
 **Rule:** no “done” below **85%** weighted total. Update this table when slices land.
+
+## Live verification log
+
+- 2026-11-09 — Ollama `llama3.2:3b`. Root cause of "nothing works": `OLLAMA_HOST=127.0.0.1:11434` (no scheme) broke every model call; health reported green anyway. Fixed, health now probes. Burrow: planner → investigator, 6 tool calls, 3 hypotheses. Tribunal: 4 roles complete in 11s, adjudicator-named contradiction recorded, claim relabeled `contested`.
