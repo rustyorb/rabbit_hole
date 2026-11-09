@@ -102,6 +102,8 @@ export type Dossier = {
   entities: Entity[];
   claims: Claim[];
   operations: Operation[];
+  hypotheses: Hypothesis[];
+  agentCampaigns: AgentCampaign[];
   identityCandidates: IdentityCandidate[];
   identityMerges: IdentityMerge[];
   openQuestions: OpenQuestion[];
@@ -129,4 +131,33 @@ export type Selection = {
   id: string;
 };
 
-export type ViewId = "graph" | "inspector" | "dossier" | "search";
+export type AgentTraceRecord = {
+  taskId: string;
+  role: string;
+  model: string;
+  status: string;
+  toolCalls: number;
+  findings: { text: string; kind: string }[];
+  uncertainty: string;
+  nextActions: string[];
+  error: string | null;
+};
+
+export type AgentCampaign = {
+  id: string;
+  kind: string;
+  subjectId: string;
+  traces: AgentTraceRecord[];
+  recordedAt: string;
+};
+
+export type Hypothesis = {
+  id: string;
+  text: string;
+  subjectId: string | null;
+  author: string;
+  kind: string;
+  recordedAt: string;
+};
+
+export type ViewId = "graph" | "inspector" | "dossier" | "search" | "agents";

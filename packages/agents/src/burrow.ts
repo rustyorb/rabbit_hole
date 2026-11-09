@@ -1,0 +1,101 @@
+import type { EvidenceStore } from "@rabbit-hole/evidence";
+import type { LanguageModel } from "./model.js";
+import { runAgent, type AgentTrace, type BudgetMeter } from "./run.js";
+
+export async function investigate(input: {
+  store: EvidenceStore;
+  model: LanguageModel;
+  investigationId: string;
+  subjectId: string;
+  depth?: number;
+  maxTurns?: number;
+  maxToolCalls?: number;
+}): Promise<{ traces: AgentTrace[] }> {
+  const dossier = input.store.readInvestigation(input.investigationId);
+  if (!dossier) throw new Error("Investigation not found.");
+  const claim = dossier.claims.find((item) => item.id === input.subjectId);
+  const entity = dossier.entities.find((item) => item.id === input.subjectId);
+  const artifact = dossier.artifacts.find((item) => item.id === input.subjectId);
+  const subject = claim?.text ?? entity?.name ?? artifact?.title;
+  if (!subject) throw new Error("That subject is not in the current dossier.");
+
+  const budget: BudgetMeter = {
+    turns: 0,
+    toolCalls: 0,
+    maxTurns: input.maxTurns ?? 8,
+    maxToolCalls: input.maxToolCalls ?? 6,
+  };
+  const context = [
+    `Investigation: ${dossier.investigation.title}`,
+    dossier.citation.statement,
+    `Open questions: ${dossier.openQuestions.map((question) => question.text).join(" | ") || "none"}`,
+    `Subject ${input.subjectId}: ${subject}`,
+  ].join("\n");
+
+  const traces: AgentTrace[] = [];
+  const plan = await runAgent({
+    store: input.store,
+    model: input.model,
+    investigationId: input.investigationId,
+    role: "planner",
+    objective: `Plan an investigation of this subject: ${subject}`,
+    context,
+    budget,
+  });
+  traces.push(plan);
+
+  const tasks = plan.tasks.length > 0 ? plan.tasks : [{ role: "investigator" as const, objective: `Investigate: ${subject}` }];
+  const depth = Math.max(1, input.depth ?? 2);
+  for (const task of tasks) {
+    if (budget.turns >= budget.maxTurns) break;
+  await recurseInvestigator(
+      input.store,
+      input.model,
+      input.investigationId,
+      task.role === "adjudicator" ? "investigator" : task.role,
+      task.objective,
+      context,
+      budget,
+      depth,
+      traces,
+    );
+  }
+  return { traces };
+}
+
+async function recurseInvestigator(
+  store: EvidenceStore,
+  model: LanguageModel,
+  investigationId: string,
+  role: "investigator" | "evidence" | "skeptic" | "source",
+  objective: string,
+  context: string,
+  budget: import("./run.js").BudgetMeter,
+  depthLeft: number,
+  traces: AgentTrace[],
+): Promise<void> {
+  if (budget.turns >= budget.maxTurns || depthLeft <= 0) return;
+  const trace = await runAgent({
+    store,
+    model,
+    investigationId,
+    role,
+    objective,
+    context,
+    budget,
+  });
+  traces.push(trace);
+  const followUp = trace.nextActions[0];
+  if (!followUp || depthLeft <= 1 || budget.turns >= budget.maxTurns) return;
+  await recurseInvestigator(
+    store,
+    model,
+    investigationId,
+    "investigator",
+    followUp,
+    `${context}\nPrior finding: ${trace.findings.map((finding) => finding.text).join(" | ") || "none"}`,
+    budget,
+    depthLeft - 1,
+    traces,
+  );
+}

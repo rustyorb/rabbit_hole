@@ -10,7 +10,9 @@ export type EventType =
   | "record.tombstoned"
   | "record.restored"
   | "identity.merged"
-  | "identity.split";
+  | "identity.split"
+  | "hypothesis.proposed"
+  | "agent.campaign.recorded";
 
 export type StoredEvent = {
   id: string;
@@ -117,6 +119,38 @@ export type IdentityMerge = {
   entityIds: string[];
 };
 
+export type AgentTraceRecord = {
+  taskId: string;
+  role: string;
+  model: string;
+  status: string;
+  toolCalls: number;
+  turns: number;
+  findings: { text: string; kind: string; subjectId: string | null }[];
+  uncertainty: string;
+  nextActions: string[];
+  error: string | null;
+};
+
+export type AgentCampaign = {
+  id: string;
+  investigationId: string;
+  kind: "burrow" | "tribunal" | "frontier";
+  subjectId: string;
+  traces: AgentTraceRecord[];
+  recordedAt: string;
+};
+
+export type Hypothesis = {
+  id: string;
+  investigationId: string;
+  text: string;
+  subjectId: string | null;
+  author: string;
+  kind: "inference" | "gap" | "finding";
+  recordedAt: string;
+};
+
 export type OpenQuestion = {
   id: string;
   kind: "contested" | "contradicted" | "hypothetical" | "identity";
@@ -149,6 +183,8 @@ export type Dossier = {
   claims: Claim[];
   relationships: Relationship[];
   operations: Operation[];
+  hypotheses: Hypothesis[];
+  agentCampaigns: AgentCampaign[];
   identityCandidates: IdentityCandidate[];
   identityMerges: IdentityMerge[];
   openQuestions: OpenQuestion[];

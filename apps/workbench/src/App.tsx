@@ -35,6 +35,12 @@ export function App() {
 
   useEffect(() => {
     loadInvestigations().catch((error: unknown) => setStatus(message(error)));
+    api
+      .health()
+      .then((health) =>
+        setStatus(health.model ? `Model ${health.model} is configured.` : "No model configured. Set ANTHROPIC_API_KEY, OPENAI_API_KEY, or OLLAMA_HOST."),
+      )
+      .catch(() => undefined);
     // Initial load only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -310,6 +316,7 @@ export function App() {
               ["inspector", "Inspector"],
               ["graph", "Graph"],
               ["search", "Search"],
+              ["agents", "Agents"],
             ] as const
           ).map(([id, label]) => (
             <button key={id} type="button" className={view === id ? "active" : ""} onClick={() => setView(id)}>
@@ -320,7 +327,7 @@ export function App() {
         {!currentId || !dossier ? (
           <section className="blank">
             <p>Open an investigation, then file a fragment.</p>
-            <p>The ledger is append-only. Titles change by a new event. Claims are classified by rule, not by a model.</p>
+            <p>Agents investigate through tools. The ledger keeps the trace, and rules assign the labels.</p>
           </section>
         ) : view === "graph" ? (
           <GraphView
@@ -336,6 +343,28 @@ export function App() {
             dossier={dossier}
             selection={selection}
             onSelect={setSelection}
+            onInvestigate={(subjectId) => {
+              setView("agents");
+              setStatus("Burrow is running. Tool calls are written as they happen.");
+              api
+                .burrow(dossier.investigation.id, subjectId)
+                .then((result) => {
+                  setDossier(result.dossier);
+                  setStatus(`Burrow finished. ${result.traces.map((trace) => `${trace.role}:${trace.status}`).join(", ")}`);
+                })
+                .catch((error: unknown) => setStatus(message(error)));
+            }}
+            onTribunal={(claimId) => {
+              setView("agents");
+              setStatus("Tribunal is running. The skeptic does not see the other finishes.");
+              api
+                .tribunal(dossier.investigation.id, claimId)
+                .then((result) => {
+                  setDossier(result.dossier);
+                  setStatus(`Tribunal finished. ${result.traces.map((trace) => trace.role).join(", ")}`);
+                })
+                .catch((error: unknown) => setStatus(message(error)));
+            }}
             onTombstone={(targetId, targetKind) => {
               api
                 .tombstone(dossier.investigation.id, targetId, targetKind)
@@ -352,6 +381,42 @@ export function App() {
                 .then((next) => {
                   setDossier(next);
                   setStatus("Contradiction recorded. Both claims are now contested.");
+                })
+                .catch((error: unknown) => setStatus(message(error)));
+            }}
+          />
+        ) : view === "agents" ? (
+          <AgentsView
+            dossier={dossier}
+            modelNote={status}
+            onInvestigate={(subjectId) => {
+              setStatus("Burrow is running. Tool calls are written as they happen.");
+              api
+                .burrow(dossier.investigation.id, subjectId)
+                .then((result) => {
+                  setDossier(result.dossier);
+                  const roles = result.traces.map((trace) => `${trace.role}:${trace.status}`).join(", ");
+                  setStatus(`Burrow finished. ${roles}`);
+                })
+                .catch((error: unknown) => setStatus(message(error)));
+            }}
+            onTribunal={(claimId) => {
+              setStatus("Tribunal is running. The skeptic does not see the other finishes.");
+              api
+                .tribunal(dossier.investigation.id, claimId)
+                .then((result) => {
+                  setDossier(result.dossier);
+                  setStatus(`Tribunal finished. ${result.traces.map((trace) => trace.role).join(", ")}`);
+                })
+                .catch((error: unknown) => setStatus(message(error)));
+            }}
+            onFrontier={() => {
+              setStatus("Frontier is revisiting open questions.");
+              api
+                .frontier(dossier.investigation.id)
+                .then((result) => {
+                  setDossier(result.dossier);
+                  setStatus(`Frontier revisited ${result.targets.length} questions.`);
                 })
                 .catch((error: unknown) => setStatus(message(error)));
             }}
@@ -540,12 +605,16 @@ function Inspector({
   onSelect,
   onContradict,
   onTombstone,
+  onInvestigate,
+  onTribunal,
 }: {
   dossier: Dossier;
   selection: Selection | null;
   onSelect: (selection: Selection) => void;
   onContradict: (claimId: string, otherClaimId: string) => void;
   onTombstone: (targetId: string, targetKind: "artifact" | "claim" | "entity") => void;
+  onInvestigate: (subjectId: string) => void;
+  onTribunal: (claimId: string) => void;
 }) {
   const selectedClaim = selection?.kind === "claim" ? dossier.claims.find((claim) => claim.id === selection.id) : undefined;
   const artifactId =
@@ -584,9 +653,19 @@ function Inspector({
           ))}
         </ul>
         {selection && (
-          <button type="button" onClick={() => onTombstone(selection.id, selection.kind)}>
-            Tombstone this {selection.kind}
-          </button>
+          <div className="drop-actions">
+            <button type="button" onClick={() => onInvestigate(selection.id)}>
+              Investigate
+            </button>
+            {selection.kind === "claim" && (
+              <button type="button" onClick={() => onTribunal(selection.id)}>
+                Convene tribunal
+              </button>
+            )}
+            <button type="button" onClick={() => onTombstone(selection.id, selection.kind)}>
+              Tombstone
+            </button>
+          </div>
         )}
         {selectedClaim && (
           <form
@@ -826,6 +905,106 @@ function edgePath(
 
 function clip(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
+
+function AgentsView({
+  dossier,
+  modelNote,
+  onInvestigate,
+  onTribunal,
+  onFrontier,
+}: {
+  dossier: Dossier;
+  modelNote: string;
+  onInvestigate: (subjectId: string) => void;
+  onTribunal: (claimId: string) => void;
+  onFrontier: () => void;
+}) {
+  const steps = dossier.operations.filter((operation) => operation.kind.startsWith("agent."));
+  return (
+    <article className="dossier">
+      <header>
+        <p className="kicker">Agents</p>
+        <h1>{dossier.investigation.title}</h1>
+        <p className="muted">{modelNote}</p>
+      </header>
+      <section>
+        <h2>Frontier</h2>
+        <p className="muted">Revisit up to three open questions with the same tool budget rules.</p>
+        <button type="button" onClick={onFrontier}>
+          Revisit open questions
+        </button>
+      </section>
+      <section>
+        <h2>Launch</h2>
+        <ul>
+          {dossier.claims.map((claim) => (
+            <li key={claim.id}>
+              <span>{claim.text}</span>
+              <div className="drop-actions">
+                <button type="button" onClick={() => onInvestigate(claim.id)}>
+                  Investigate
+                </button>
+                <button type="button" onClick={() => onTribunal(claim.id)}>
+                  Tribunal
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </section>
+      <section>
+        <h2>Hypotheses</h2>
+        {dossier.hypotheses.length === 0 && <p className="muted">Agents have not stored an inference yet.</p>}
+        <ul>
+          {dossier.hypotheses.map((item) => (
+            <li key={item.id}>
+              <span className="badge hypothetical">{item.kind}</span>
+              <strong>{item.author}</strong>
+              <span>{item.text}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+      <section>
+        <h2>Campaigns</h2>
+        {dossier.agentCampaigns.length === 0 && <p className="muted">No agent campaigns recorded yet.</p>}
+        <ul>
+          {dossier.agentCampaigns.map((campaign) => (
+            <li key={campaign.id}>
+              <strong>{campaign.kind}</strong>
+              <span>{campaign.recordedAt.slice(0, 19).replace("T", " ")} · subject {campaign.subjectId.slice(0, 8)}</span>
+              <ol className="ops">
+                {campaign.traces.map((trace) => (
+                  <li key={trace.taskId}>
+                    <span>{trace.role}</span>
+                    <em>{trace.status}</em>
+                    <span>
+                      {trace.findings.map((finding) => `${finding.kind}: ${finding.text}`).join(" | ") || trace.uncertainty || "—"}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </li>
+          ))}
+        </ul>
+      </section>
+      <section>
+        <h2>Step log</h2>
+        {steps.length === 0 && <p className="muted">No agent step operations in this investigation.</p>}
+        <ol className="ops">
+          {steps.map((operation) => (
+            <li key={operation.id}>
+              <span>{operation.recordedAt.slice(0, 19).replace("T", " ")}</span>
+              <strong>{operation.kind}</strong>
+              <em>{operation.status}</em>
+              <span>{operation.summary}</span>
+            </li>
+          ))}
+        </ol>
+      </section>
+    </article>
+  );
 }
 
 function download(filename: string, contents: string) {

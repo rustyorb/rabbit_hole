@@ -1,0 +1,33 @@
+import type { EvidenceStore } from "@rabbit-hole/evidence";
+import type { LanguageModel } from "./model.js";
+import { investigate } from "./burrow.js";
+import type { AgentTrace } from "./run.js";
+
+/** Bounded revisit of open questions — not full autonomous monitoring yet. */
+export async function revisitOpenQuestions(input: {
+  store: EvidenceStore;
+  model: LanguageModel;
+  investigationId: string;
+  limit?: number;
+  maxTurns?: number;
+  maxToolCalls?: number;
+}): Promise<{ traces: AgentTrace[]; targets: string[] }> {
+  const dossier = input.store.readInvestigation(input.investigationId);
+  if (!dossier) throw new Error("Investigation not found.");
+  const targets = dossier.openQuestions.map((question) => question.subjectId).slice(0, input.limit ?? 3);
+  const traces: AgentTrace[] = [];
+  for (const subjectId of targets) {
+    if (traces.length > 0 && traces.reduce((sum, trace) => sum + trace.turns, 0) >= (input.maxTurns ?? 12)) break;
+    const run = await investigate({
+      store: input.store,
+      model: input.model,
+      investigationId: input.investigationId,
+      subjectId,
+      depth: 1,
+      maxTurns: input.maxTurns ?? 12,
+      maxToolCalls: input.maxToolCalls ?? 8,
+    });
+    traces.push(...run.traces);
+  }
+  return { traces, targets };
+}

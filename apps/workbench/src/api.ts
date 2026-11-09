@@ -1,5 +1,17 @@
 import type { AsOf, Dossier, Investigation, SearchHit } from "./types";
 
+export type AgentTrace = {
+  taskId: string;
+  role: string;
+  model: string;
+  status: string;
+  toolCalls: number;
+  findings: { text: string; kind: string }[];
+  uncertainty: string;
+  nextActions: string[];
+  error: string | null;
+};
+
 async function fail(response: Response): Promise<never> {
   const body = (await response.json().catch(() => null)) as { message?: string } | null;
   throw new Error(body?.message ?? `Request failed (${response.status}).`);
@@ -107,6 +119,42 @@ export const api = {
     if (!response.ok) return fail(response);
     const body = (await response.json()) as { dossier: Dossier };
     return body.dossier;
+  },
+
+  async health(): Promise<{ ok: boolean; model: string | null }> {
+    const response = await fetch("/api/health");
+    if (!response.ok) return fail(response);
+    return response.json() as Promise<{ ok: boolean; model: string | null }>;
+  },
+
+  async burrow(id: string, subjectId: string): Promise<{ traces: AgentTrace[]; dossier: Dossier }> {
+    const response = await fetch(`/api/investigations/${id}/burrow`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ subjectId, depth: 2, maxTurns: 10, maxToolCalls: 8 }),
+    });
+    if (!response.ok) return fail(response);
+    return response.json() as Promise<{ traces: AgentTrace[]; dossier: Dossier }>;
+  },
+
+  async frontier(id: string): Promise<{ traces: AgentTrace[]; dossier: Dossier; targets: string[] }> {
+    const response = await fetch(`/api/investigations/${id}/frontier`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ limit: 3 }),
+    });
+    if (!response.ok) return fail(response);
+    return response.json() as Promise<{ traces: AgentTrace[]; dossier: Dossier; targets: string[] }>;
+  },
+
+  async tribunal(id: string, claimId: string): Promise<{ traces: AgentTrace[]; dossier: Dossier }> {
+    const response = await fetch(`/api/investigations/${id}/tribunal`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ claimId, maxTurns: 10, maxToolCalls: 8 }),
+    });
+    if (!response.ok) return fail(response);
+    return response.json() as Promise<{ traces: AgentTrace[]; dossier: Dossier }>;
   },
 
   async contradict(id: string, claimId: string, otherClaimId: string): Promise<Dossier> {

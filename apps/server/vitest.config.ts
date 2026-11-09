@@ -7,7 +7,7 @@ export default defineConfig({
   },
   server: {
     deps: {
-      inline: ["@rabbit-hole/evidence", "@rabbit-hole/ingest"],
+      inline: ["@rabbit-hole/agents", "@rabbit-hole/evidence", "@rabbit-hole/ingest"],
     },
   },
 });

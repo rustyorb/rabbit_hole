@@ -8,6 +8,8 @@ import type {
   Entity,
   GraphEdge,
   GraphNode,
+  AgentCampaign,
+  Hypothesis,
   IdentityCandidate,
   IdentityMerge,
   Investigation,
@@ -28,6 +30,8 @@ type Fold = {
   claims: Map<string, Omit<Claim, "entityIds" | "epistemic"> & { entityIds: string[] }>;
   relationships: Relationship[];
   operations: Operation[];
+  hypotheses: Hypothesis[];
+  campaigns: AgentCampaign[];
   contradictions: { id: string; investigationId: string; claimId: string; otherClaimId: string }[];
   hidden: Set<string>;
   merges: MergeState[];
@@ -48,6 +52,8 @@ export function project(events: StoredEvent[], asOf?: AsOf): Fold {
     claims: new Map(),
     relationships: [],
     operations: [],
+    hypotheses: [],
+    campaigns: [],
     contradictions: [],
     hidden: new Set(),
     merges: [],
@@ -153,6 +159,8 @@ export function dossierFrom(events: StoredEvent[], investigationId: string, asOf
     claims,
     relationships,
     operations,
+    hypotheses: fold.hypotheses.filter((item) => item.investigationId === investigationId),
+    agentCampaigns: fold.campaigns.filter((item) => item.investigationId === investigationId),
     identityCandidates,
     identityMerges: activeMerges.map((merge) => ({ id: merge.id, label: merge.label, entityIds: merge.entityIds })),
     openQuestions: questions(claims, identityCandidates),
@@ -343,6 +351,31 @@ function apply(fold: Fold, event: StoredEvent): void {
       });
       return;
     }
+    case "agent.campaign.recorded": {
+      const traces = Array.isArray(payload["traces"]) ? payload["traces"] : [];
+      fold.campaigns.push({
+        id: event.streamId,
+        investigationId: stringField(payload, "investigationId"),
+        kind: payload["kind"] === "tribunal" || payload["kind"] === "frontier" ? payload["kind"] : "burrow",
+        subjectId: stringField(payload, "subjectId"),
+        traces: traces.filter((item): item is AgentCampaign["traces"][number] => traceShape(item)),
+        recordedAt: event.recordedAt,
+      });
+      return;
+    }
+    case "hypothesis.proposed": {
+      const kind = stringField(payload, "kind");
+      fold.hypotheses.push({
+        id: event.streamId,
+        investigationId: stringField(payload, "investigationId"),
+        text: stringField(payload, "text"),
+        subjectId: payload["subjectId"] === null ? null : stringField(payload, "subjectId") || null,
+        author: stringField(payload, "author") || "agent",
+        kind: kind === "gap" || kind === "finding" ? kind : "inference",
+        recordedAt: event.recordedAt,
+      });
+      return;
+    }
     case "identity.split": {
       const merge = fold.merges.find((item) => item.id === stringField(payload, "mergeEventId"));
       if (merge) merge.active = false;
@@ -412,6 +445,12 @@ function clip(text: string, max: number): string {
   const flat = text.replace(/\s+/g, " ").trim();
   if (flat.length <= max) return flat;
   return `${flat.slice(0, max - 1)}…`;
+}
+
+function traceShape(value: unknown): value is AgentCampaign["traces"][number] {
+  if (!value || typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  return typeof record["taskId"] === "string" && typeof record["role"] === "string";
 }
 
 function stringField(payload: Record<string, unknown>, key: string): string {

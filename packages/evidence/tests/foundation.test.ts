@@ -121,6 +121,20 @@ describe("foundation provenance", () => {
     expect(store.readInvestigation(investigation.id)?.artifacts).toHaveLength(1);
   });
 
+  test("agent campaigns persist on the ledger", () => {
+    const store = tempStore();
+    const investigation = store.openInvestigation("Agents");
+    store.recordAgentCampaign({
+      investigationId: investigation.id,
+      kind: "burrow",
+      subjectId: "claim-1",
+      traces: [{ taskId: "t1", role: "investigator", model: "scripted", status: "completed", toolCalls: 1, turns: 2, findings: [], uncertainty: "", nextActions: [], error: null }],
+    });
+    const dossier = store.readInvestigation(investigation.id);
+    expect(dossier?.agentCampaigns).toHaveLength(1);
+    expect(dossier?.agentCampaigns[0]?.kind).toBe("burrow");
+  });
+
   test("export returns the original events and the current dossier", () => {
     const store = tempStore();
     const investigation = store.openInvestigation("Export");

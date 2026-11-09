@@ -564,6 +564,122 @@ export class EvidenceStore {
     return { exportedAt: this.now(), investigationId, events, dossier };
   }
 
+  proposeHypothesis(input: {
+    investigationId: string;
+    text: string;
+    subjectId: string | null;
+    author: string;
+    kind: "inference" | "gap" | "finding";
+  }): { hypothesisId: string } {
+    this.requireInvestigation(input.investigationId);
+    this.assertBudget(input.investigationId);
+    const text = input.text.trim();
+    if (!text) throw new StoreError("bad_request", "A hypothesis needs text.");
+    const hypothesisId = this.id();
+    const operationId = this.id();
+    const recordedAt = this.now();
+    this.tx(() => {
+      this.appendOperation(
+        operationId,
+        input.investigationId,
+        "hypothesis.propose",
+        "completed",
+        text.slice(0, 180),
+        null,
+        recordedAt,
+      );
+      this.append({
+        id: hypothesisId,
+        streamId: hypothesisId,
+        type: "hypothesis.proposed",
+        payload: {
+          investigationId: input.investigationId,
+          text,
+          subjectId: input.subjectId,
+          author: input.author,
+          kind: input.kind,
+        },
+        validFrom: null,
+        validTo: null,
+        recordedAt,
+        causedBy: operationId,
+        supersedes: null,
+      });
+    });
+    return { hypothesisId };
+  }
+
+  recordAgentCampaign(input: {
+    investigationId: string;
+    kind: "burrow" | "tribunal" | "frontier";
+    subjectId: string;
+    traces: Record<string, unknown>[];
+  }): { campaignId: string } {
+    this.requireInvestigation(input.investigationId);
+    this.assertBudget(input.investigationId);
+    const campaignId = this.id();
+    const operationId = this.id();
+    const recordedAt = this.now();
+    const summary = `${input.kind} on ${input.subjectId.slice(0, 8)} · ${input.traces.length} tasks`;
+    this.tx(() => {
+      this.appendOperation(operationId, input.investigationId, `agent.${input.kind}`, "completed", summary, null, recordedAt);
+      this.append({
+        id: campaignId,
+        streamId: campaignId,
+        type: "agent.campaign.recorded",
+        payload: {
+          investigationId: input.investigationId,
+          kind: input.kind,
+          subjectId: input.subjectId,
+          traces: input.traces,
+        },
+        validFrom: null,
+        validTo: null,
+        recordedAt,
+        causedBy: operationId,
+        supersedes: null,
+      });
+    });
+    return { campaignId };
+  }
+
+  recordAgentStep(input: {
+    investigationId: string;
+    taskId: string;
+    role: string;
+    kind: string;
+    summary: string;
+    model: string;
+  }): { operationId: string } {
+    this.requireInvestigation(input.investigationId);
+    this.assertBudget(input.investigationId);
+    const operationId = this.id();
+    const recordedAt = this.now();
+    this.tx(() => {
+      this.append({
+        id: operationId,
+        streamId: operationId,
+        type: "operation.recorded",
+        payload: {
+          investigationId: input.investigationId,
+          kind: input.kind,
+          status: "completed",
+          summary: input.summary.slice(0, 500),
+          artifactId: null,
+          taskId: input.taskId,
+          role: input.role,
+          model: input.model,
+        },
+        validFrom: null,
+        validTo: null,
+        recordedAt,
+        causedBy: null,
+        supersedes: null,
+      });
+    });
+    return { operationId };
+  }
+
   readInvestigation(investigationId: string, asOf?: AsOf): Dossier | null {
     return dossierFrom(this.load(asOf), investigationId, asOf);
   }

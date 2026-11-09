@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@hono/node-server": "^1.14.4",
+    "@rabbit-hole/agents": "workspace:*",
     "@rabbit-hole/evidence": "workspace:*",
     "@rabbit-hole/ingest": "workspace:*",
     "hono": "^4.7.10"

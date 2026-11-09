@@ -2,6 +2,7 @@ import { serve } from "@hono/node-server";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { modelFromEnvAsync } from "@rabbit-hole/agents";
 import { openStore } from "@rabbit-hole/evidence";
 import { createApp } from "./app.js";
 
@@ -15,8 +16,9 @@ const store = openStore({
 });
 
 const port = Number(process.env["PORT"] ?? 8787);
-const app = createApp(store);
+const model = await modelFromEnvAsync();
+const app = createApp(store, { model });
 
 serve({ fetch: app.fetch, hostname: "127.0.0.1", port }, (info) => {
-  console.log(`RABBIT//HOLE ledger http://${info.address}:${info.port}`);
+  console.log(`RABBIT//HOLE ledger http://${info.address}:${info.port} model=${model?.id ?? "none"}`);
 });

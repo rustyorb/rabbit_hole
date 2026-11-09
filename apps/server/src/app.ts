@@ -1,9 +1,11 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
+import { conveneTribunal, investigate, revisitOpenQuestions, type LanguageModel } from "@rabbit-hole/agents";
 import { StoreError, type AsOf, type EvidenceStore } from "@rabbit-hole/evidence";
-import { extractText } from "@rabbit-hole/ingest";
+import { extractPdfText, extractText } from "@rabbit-hole/ingest";
 
-export function createApp(store: EvidenceStore): Hono {
+export function createApp(store: EvidenceStore, options?: { model?: LanguageModel | null }): Hono {
+  const model = options?.model ?? null;
   const app = new Hono();
   app.use("/api/*", cors());
 
@@ -16,7 +18,7 @@ export function createApp(store: EvidenceStore): Hono {
     return c.json({ error: "internal", message: "Ledger request failed." }, 500);
   });
 
-  app.get("/api/health", (c) => c.json({ ok: true }));
+  app.get("/api/health", (c) => c.json({ ok: true, model: model?.id ?? null }));
 
   app.get("/api/investigations", (c) => c.json(store.listInvestigations(asOfFrom(c.req.query()))));
 
@@ -90,6 +92,84 @@ export function createApp(store: EvidenceStore): Hono {
     return c.json(store.readInvestigation(c.req.param("id")));
   });
 
+  app.post("/api/investigations/:id/burrow", async (c) => {
+    if (!model) return c.json({ error: "model_unavailable", message: modelHelp() }, 503);
+    const body = await readJson(c.req.raw);
+    const subjectId = typeof body["subjectId"] === "string" ? body["subjectId"] : "";
+    try {
+      const result = await investigate({
+        store,
+        model,
+        investigationId: c.req.param("id"),
+        subjectId,
+        depth: numberBody(body, "depth") ?? 2,
+        maxTurns: numberBody(body, "maxTurns") ?? 10,
+        maxToolCalls: numberBody(body, "maxToolCalls") ?? 8,
+      });
+      store.recordAgentCampaign({
+        investigationId: c.req.param("id"),
+        kind: "burrow",
+        subjectId,
+        traces: result.traces as unknown as Record<string, unknown>[],
+      });
+      return c.json({ traces: result.traces, dossier: store.readInvestigation(c.req.param("id")) });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Investigation failed.";
+      return c.json({ error: "bad_request", message }, 400);
+    }
+  });
+
+  app.post("/api/investigations/:id/tribunal", async (c) => {
+    if (!model) return c.json({ error: "model_unavailable", message: modelHelp() }, 503);
+    const body = await readJson(c.req.raw);
+    const claimId = typeof body["claimId"] === "string" ? body["claimId"] : "";
+    try {
+      const result = await conveneTribunal({
+        store,
+        model,
+        investigationId: c.req.param("id"),
+        claimId,
+        maxTurns: numberBody(body, "maxTurns") ?? 10,
+        maxToolCalls: numberBody(body, "maxToolCalls") ?? 8,
+      });
+      store.recordAgentCampaign({
+        investigationId: c.req.param("id"),
+        kind: "tribunal",
+        subjectId: claimId,
+        traces: result.traces as unknown as Record<string, unknown>[],
+      });
+      return c.json({ traces: result.traces, dossier: store.readInvestigation(c.req.param("id")) });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Tribunal failed.";
+      return c.json({ error: "bad_request", message }, 400);
+    }
+  });
+
+  app.post("/api/investigations/:id/frontier", async (c) => {
+    if (!model) return c.json({ error: "model_unavailable", message: modelHelp() }, 503);
+    const body = await readJson(c.req.raw);
+    try {
+      const result = await revisitOpenQuestions({
+        store,
+        model,
+        investigationId: c.req.param("id"),
+        limit: numberBody(body, "limit") ?? 3,
+        maxTurns: numberBody(body, "maxTurns") ?? 14,
+        maxToolCalls: numberBody(body, "maxToolCalls") ?? 10,
+      });
+      store.recordAgentCampaign({
+        investigationId: c.req.param("id"),
+        kind: "frontier",
+        subjectId: result.targets[0] ?? "none",
+        traces: result.traces as unknown as Record<string, unknown>[],
+      });
+      return c.json({ traces: result.traces, targets: result.targets, dossier: store.readInvestigation(c.req.param("id")) });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Frontier revisit failed.";
+      return c.json({ error: "bad_request", message }, 400);
+    }
+  });
+
   app.post("/api/investigations/:id/contradictions", async (c) => {
     const body = await readJson(c.req.raw);
     const claimId = typeof body["claimId"] === "string" ? body["claimId"] : "";
@@ -127,7 +207,14 @@ export function createApp(store: EvidenceStore): Hono {
     const file = form["file"];
     if (!(file instanceof File)) return c.json({ error: "bad_request", message: "File is missing." }, 400);
     const bytes = Buffer.from(await file.arrayBuffer());
-    const text = looksTextual(file) ? bytes.toString("utf8") : null;
+    let text: string | null = looksTextual(file) ? bytes.toString("utf8") : null;
+    if (!text && (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"))) {
+      try {
+        text = await extractPdfText(bytes);
+      } catch {
+        text = null;
+      }
+    }
     const validFrom = typeof form["validFrom"] === "string" && form["validFrom"] ? form["validFrom"] : null;
     const titleField = typeof form["title"] === "string" ? form["title"].trim() : "";
     const result = store.ingestDocument({
@@ -155,6 +242,15 @@ export function createApp(store: EvidenceStore): Hono {
   });
 
   return app;
+}
+
+function modelHelp(): string {
+  return "No model is configured. Set ANTHROPIC_API_KEY, OPENAI_API_KEY, or OLLAMA_HOST and restart the ledger.";
+}
+
+function numberBody(body: Record<string, unknown>, key: string): number | null {
+  const value = body[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 function asOfFrom(query: Record<string, string | undefined>): AsOf | undefined {

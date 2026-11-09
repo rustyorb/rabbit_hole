@@ -1,0 +1,178 @@
+import { randomUUID } from "node:crypto";
+import { StoreError, type EvidenceStore } from "@rabbit-hole/evidence";
+import { parseAgentAction, roleContract, type AgentRole, type Finding } from "./contract.js";
+import type { LanguageModel } from "./model.js";
+import { executeTool } from "./tools.js";
+
+export type BudgetMeter = {
+  turns: number;
+  toolCalls: number;
+  maxTurns: number;
+  maxToolCalls: number;
+};
+
+export type AgentTrace = {
+  taskId: string;
+  role: AgentRole;
+  model: string;
+  status: "completed" | "stopped" | "failed";
+  toolCalls: number;
+  turns: number;
+  findings: Finding[];
+  uncertainty: string;
+  nextActions: string[];
+  tasks: { role: AgentRole; objective: string }[];
+  error: string | null;
+};
+
+export async function runAgent(input: {
+  store: EvidenceStore;
+  model: LanguageModel;
+  investigationId: string;
+  role: AgentRole;
+  objective: string;
+  context: string;
+  budget: BudgetMeter;
+  taskId?: string;
+}): Promise<AgentTrace> {
+  const taskId = input.taskId ?? randomUUID();
+  const messages: { role: "user" | "assistant"; content: string }[] = [
+    { role: "user", content: `Objective:\n${input.objective}\n\nContext:\n${input.context}` },
+  ];
+  const trace: AgentTrace = {
+    taskId,
+    role: input.role,
+    model: input.model.id,
+    status: "stopped",
+    toolCalls: 0,
+    turns: 0,
+    findings: [],
+    uncertainty: "",
+    nextActions: [],
+    tasks: [],
+    error: null,
+  };
+  let retrievedText = "";
+
+  try {
+    record(input, taskId, "agent.start", `${input.role} started. model=${input.model.id}`);
+  } catch (error) {
+    return exhausted(trace, error);
+  }
+
+  while (trace.turns < input.budget.maxTurns && input.budget.turns < input.budget.maxTurns) {
+    trace.turns += 1;
+    input.budget.turns += 1;
+    let raw = "";
+    try {
+      raw = await input.model.complete({ system: roleContract(input.role), messages });
+    } catch (error) {
+      trace.status = "failed";
+      trace.error = error instanceof Error ? error.message : "Model request failed.";
+      safeRecord(input, taskId, "agent.error", trace.error);
+      return trace;
+    }
+
+    const parsed = parseAgentAction(raw);
+    if ("error" in parsed) {
+      messages.push({ role: "assistant", content: raw });
+      messages.push({ role: "user", content: `${parsed.error} Reply with one JSON object.` });
+      safeRecord(input, taskId, "agent.turn", parsed.error);
+      continue;
+    }
+
+    if (parsed.action === "tool") {
+      if (trace.toolCalls >= input.budget.maxToolCalls || input.budget.toolCalls >= input.budget.maxToolCalls) {
+        messages.push({ role: "assistant", content: raw });
+        messages.push({ role: "user", content: "Tool budget is spent. Finish now from the observations you already have." });
+        safeRecord(input, taskId, "agent.turn", "Tool call refused because the budget is spent.");
+        continue;
+      }
+      trace.toolCalls += 1;
+      input.budget.toolCalls += 1;
+      let observation = "";
+      try {
+        observation = executeTool(input.store, input.investigationId, parsed, input.role);
+      } catch (error) {
+        observation = error instanceof StoreError ? error.message : "Tool failed.";
+      }
+      retrievedText += `\n${observation}`;
+      messages.push({ role: "assistant", content: raw });
+      messages.push({ role: "user", content: `Tool observation from ${parsed.tool}:\n${observation}` });
+      try {
+        record(input, taskId, "agent.tool", `${parsed.tool}: ${observation.slice(0, 240)}`);
+      } catch (error) {
+        return exhausted(trace, error);
+      }
+      continue;
+    }
+
+    trace.findings = parsed.findings.map((finding) => {
+      if (finding.kind !== "retrieved") return finding;
+      if (retrievedText.includes(finding.text.slice(0, 80))) return finding;
+      return { ...finding, kind: "unverified" as const };
+    });
+    trace.uncertainty = parsed.uncertainty;
+    trace.nextActions = parsed.nextActions;
+    trace.tasks = parsed.tasks;
+    trace.status = "completed";
+    const summary = trace.findings.map((finding) => `${finding.kind}: ${finding.text}`).join(" | ") || "Finished with no findings.";
+    safeRecord(input, taskId, "agent.finish", summary.slice(0, 400));
+    for (const finding of trace.findings) {
+      if (finding.kind === "retrieved") continue;
+      try {
+        input.store.proposeHypothesis({
+          investigationId: input.investigationId,
+          text: finding.text,
+          subjectId: finding.subjectId,
+          author: input.role,
+          kind: finding.kind === "inference" ? "inference" : "gap",
+        });
+      } catch {
+        trace.uncertainty = `${trace.uncertainty} A finding was not stored because the budget or the ledger refused it.`.trim();
+      }
+    }
+    return trace;
+  }
+
+  trace.status = "stopped";
+  trace.uncertainty = trace.uncertainty || "Stopped because the turn budget was spent.";
+  safeRecord(input, taskId, "agent.stop", trace.uncertainty);
+  return trace;
+}
+
+function record(
+  input: { store: EvidenceStore; investigationId: string; role: AgentRole; model: LanguageModel },
+  taskId: string,
+  kind: string,
+  summary: string,
+): void {
+  input.store.recordAgentStep({
+    investigationId: input.investigationId,
+    taskId,
+    role: input.role,
+    kind,
+    summary,
+    model: input.model.id,
+  });
+}
+
+function safeRecord(
+  input: { store: EvidenceStore; investigationId: string; role: AgentRole; model: LanguageModel },
+  taskId: string,
+  kind: string,
+  summary: string,
+): void {
+  try {
+    record(input, taskId, kind, summary);
+  } catch {
+    // The ledger refused another write. The in-memory trace still returns.
+  }
+}
+
+function exhausted(trace: AgentTrace, error: unknown): AgentTrace {
+  trace.status = "stopped";
+  trace.error = error instanceof Error ? error.message : "Budget exhausted.";
+  trace.uncertainty = trace.error;
+  return trace;
+}
