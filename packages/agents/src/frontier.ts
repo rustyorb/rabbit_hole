@@ -16,7 +16,9 @@ export async function revisitOpenQuestions(input: {
 }): Promise<{ traces: AgentTrace[]; targets: string[] }> {
   const dossier = input.store.readInvestigation(input.investigationId);
   if (!dossier) throw new Error("Investigation not found.");
-  const targets = dossier.openQuestions.map((question) => question.subjectId).slice(0, input.limit ?? 3);
+  const fromWatches = dossier.watches.map((watch) => watch.subjectId);
+  const fromQuestions = dossier.openQuestions.map((question) => question.subjectId);
+  const targets = [...new Set([...fromWatches, ...fromQuestions])].slice(0, input.limit ?? 3);
   const traces: AgentTrace[] = [];
   for (const subjectId of targets) {
     if (traces.length > 0 && traces.reduce((sum, trace) => sum + trace.turns, 0) >= (input.maxTurns ?? 12)) break;

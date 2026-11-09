@@ -12,6 +12,8 @@ export type EventType =
   | "identity.merged"
   | "identity.split"
   | "hypothesis.proposed"
+  | "hypothesis.refined"
+  | "investigation.watch_added"
   | "agent.campaign.recorded";
 
 export type StoredEvent = {
@@ -148,7 +150,22 @@ export type Hypothesis = {
   subjectId: string | null;
   author: string;
   kind: "inference" | "gap" | "finding";
+  falsificationCriteria: string;
+  supportClaimIds: string[];
   recordedAt: string;
+};
+
+export type WatchTarget = {
+  id: string;
+  investigationId: string;
+  subjectId: string;
+  label: string;
+  recordedAt: string;
+};
+
+export type GlobalSearchHit = SearchHit & {
+  investigationId: string;
+  investigationTitle: string;
 };
 
 export type OpenQuestion = {
@@ -184,6 +201,7 @@ export type Dossier = {
   relationships: Relationship[];
   operations: Operation[];
   hypotheses: Hypothesis[];
+  watches: WatchTarget[];
   agentCampaigns: AgentCampaign[];
   identityCandidates: IdentityCandidate[];
   identityMerges: IdentityMerge[];
@@ -205,6 +223,7 @@ export type SearchHit = {
 export type SearchFilter = {
   kind?: string;
   status?: string;
+  semantic?: boolean;
 };
 
 export type Extraction = {

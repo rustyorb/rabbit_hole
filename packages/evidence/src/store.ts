@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { dossierFrom, project, searchFold } from "./project.js";
+import { dossierFrom, project, searchAllFold, searchFold } from "./project.js";
 import type {
   AsOf,
   Dossier,
@@ -10,6 +10,7 @@ import type {
   IngestInput,
   IngestResult,
   Investigation,
+  GlobalSearchHit,
   SearchFilter,
   SearchHit,
   StoredEvent,
@@ -693,6 +694,77 @@ export class EvidenceStore {
       throw new StoreError("not_found", "Investigation not found.");
     }
     return searchFold(this.load(asOf), investigationId, query, asOf, filter);
+  }
+
+  searchAll(query: string, asOf?: AsOf, filter?: SearchFilter): GlobalSearchHit[] {
+    return searchAllFold(this.load(asOf), query, asOf, filter);
+  }
+
+  refineHypothesis(input: {
+    investigationId: string;
+    hypothesisId: string;
+    falsificationCriteria?: string;
+    supportClaimIds?: string[];
+  }): void {
+    this.requireInvestigation(input.investigationId);
+    const dossier = this.readInvestigation(input.investigationId);
+    if (!dossier?.hypotheses.some((item) => item.id === input.hypothesisId)) {
+      throw new StoreError("not_found", "Hypothesis not found.");
+    }
+    const operationId = this.id();
+    const recordedAt = this.now();
+    this.tx(() => {
+      this.appendOperation(operationId, input.investigationId, "hypothesis.refine", "completed", `Refined ${input.hypothesisId.slice(0, 8)}`, null, recordedAt);
+      this.append({
+        id: this.id(),
+        streamId: input.hypothesisId,
+        type: "hypothesis.refined",
+        payload: {
+          investigationId: input.investigationId,
+          hypothesisId: input.hypothesisId,
+          falsificationCriteria: input.falsificationCriteria ?? "",
+          supportClaimIds: input.supportClaimIds ?? [],
+        },
+        validFrom: null,
+        validTo: null,
+        recordedAt,
+        causedBy: operationId,
+        supersedes: null,
+      });
+    });
+  }
+
+  addWatch(input: { investigationId: string; subjectId: string; label?: string }): { watchId: string } {
+    this.requireInvestigation(input.investigationId);
+    const dossier = this.readInvestigation(input.investigationId);
+    const subject =
+      dossier?.claims.find((item) => item.id === input.subjectId) ??
+      dossier?.entities.find((item) => item.id === input.subjectId) ??
+      dossier?.artifacts.find((item) => item.id === input.subjectId);
+    if (!subject) throw new StoreError("bad_request", "Subject is not in this dossier.");
+    const watchId = this.id();
+    const operationId = this.id();
+    const recordedAt = this.now();
+    const label = input.label?.trim() || ("text" in subject ? subject.text.slice(0, 80) : "name" in subject ? subject.name : subject.title);
+    this.tx(() => {
+      this.appendOperation(operationId, input.investigationId, "frontier.watch", "completed", `Watch ${label}`, null, recordedAt);
+      this.append({
+        id: watchId,
+        streamId: watchId,
+        type: "investigation.watch_added",
+        payload: {
+          investigationId: input.investigationId,
+          subjectId: input.subjectId,
+          label,
+        },
+        validFrom: null,
+        validTo: null,
+        recordedAt,
+        causedBy: operationId,
+        supersedes: null,
+      });
+    });
+    return { watchId };
   }
 
   readBlob(sha256: string): Buffer | null {

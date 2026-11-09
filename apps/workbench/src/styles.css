@@ -169,6 +169,10 @@ button { cursor: pointer; }
 .campaign-traces .branch-child { margin-left: 18px; border-left: 2px solid var(--line); padding-left: 10px; }
 .campaign-traces li { display: grid; grid-template-columns: 100px 80px 70px 1fr; gap: 8px; padding: 6px 0; font-size: 13px; border-bottom: 1px solid var(--line); }
 
+.map-canvas { width: 100%; max-width: 720px; border: 1px solid var(--line); margin-bottom: 16px; }
+.lab-row { margin-bottom: 24px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.lab-row textarea { width: 100%; margin-top: 6px; }
+
 .inspector { display: grid; grid-template-columns: 360px 1fr; min-height: 0; flex: 1; }
 .claim-column, .source-column { min-height: 0; overflow: auto; padding: 16px 18px 32px; }
 .claim-column { border-right: 1px solid var(--line); }

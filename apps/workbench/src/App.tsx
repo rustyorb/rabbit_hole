@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "./api";
 import { samples } from "./samples";
+import { buildMapPoints, projectToCanvas } from "./map";
 import { buildTimeline, selectionFromTimeline } from "./timeline";
-import type { AsOf, Claim, Dossier, Investigation, SearchHit, Selection, ViewId } from "./types";
+import type { AsOf, Claim, Dossier, GlobalSearchHit, Investigation, SearchHit, Selection, ViewId } from "./types";
 
 const emptyAsOf: AsOf = { recordedAt: "", validTime: "" };
 
@@ -65,7 +66,15 @@ export function App() {
     function onKey(event: KeyboardEvent) {
       const tag = (event.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      const next: Record<string, ViewId> = { g: "graph", i: "inspector", d: "dossier", s: "search", t: "timeline" };
+      const next: Record<string, ViewId> = {
+        g: "graph",
+        i: "inspector",
+        d: "dossier",
+        s: "search",
+        t: "timeline",
+        m: "map",
+        l: "lab",
+      };
       const viewId = next[event.key.toLowerCase()];
       if (viewId) setView(viewId);
     }
@@ -112,6 +121,8 @@ export function App() {
     if (lower === "dossier" || lower === "d") return setView("dossier");
     if (lower === "search" || lower === "s") return setView("search");
     if (lower === "timeline" || lower === "t") return setView("timeline");
+    if (lower === "map" || lower === "m") return setView("map");
+    if (lower === "lab" || lower === "l") return setView("lab");
     if (lower.startsWith("new ")) return createInvestigation(trimmed.slice(4));
     if (lower === "new") return createInvestigation("Untitled investigation");
     if (lower === "export" && currentId) {
@@ -351,6 +362,8 @@ export function App() {
               ["graph", "Graph"],
               ["search", "Search"],
               ["timeline", "Timeline"],
+              ["map", "Map"],
+              ["lab", "Hypotheses"],
               ["agents", "Agents"],
             ] as const
           ).map(([id, label]) => (
@@ -389,6 +402,15 @@ export function App() {
                 })
                 .catch((error: unknown) => setStatus(message(error)));
             }}
+            onWatch={(subjectId) => {
+              api
+                .addWatch(dossier.investigation.id, subjectId)
+                .then((next) => {
+                  setDossier(next);
+                  setStatus("Subject added to Frontier watch list.");
+                })
+                .catch((error: unknown) => setStatus(message(error)));
+            }}
             onTribunal={(claimId) => {
               setView("agents");
               setStatus("Tribunal is running. The skeptic does not see the other finishes.");
@@ -416,6 +438,27 @@ export function App() {
                 .then((next) => {
                   setDossier(next);
                   setStatus("Contradiction recorded. Both claims are now contested.");
+                })
+                .catch((error: unknown) => setStatus(message(error)));
+            }}
+          />
+        ) : view === "map" ? (
+          <MapView
+            dossier={dossier}
+            onSelect={(kind, id) => {
+              setSelection({ kind, id });
+              setView("inspector");
+            }}
+          />
+        ) : view === "lab" ? (
+          <HypothesisLabView
+            dossier={dossier}
+            onSave={(hypothesisId, falsificationCriteria, supportClaimIds) => {
+              api
+                .refineHypothesis(dossier.investigation.id, hypothesisId, { falsificationCriteria, supportClaimIds })
+                .then((next) => {
+                  setDossier(next);
+                  setStatus("Hypothesis lab entry saved on the ledger.");
                 })
                 .catch((error: unknown) => setStatus(message(error)));
             }}
@@ -653,6 +696,7 @@ function Inspector({
   onTombstone,
   onInvestigate,
   onTribunal,
+  onWatch,
 }: {
   dossier: Dossier;
   selection: Selection | null;
@@ -661,6 +705,7 @@ function Inspector({
   onTombstone: (targetId: string, targetKind: "artifact" | "claim" | "entity") => void;
   onInvestigate: (subjectId: string) => void;
   onTribunal: (claimId: string) => void;
+  onWatch: (subjectId: string) => void;
 }) {
   const selectedClaim = selection?.kind === "claim" ? dossier.claims.find((claim) => claim.id === selection.id) : undefined;
   const artifactId =
@@ -710,6 +755,9 @@ function Inspector({
             )}
             <button type="button" onClick={() => onTombstone(selection.id, selection.kind)}>
               Tombstone
+            </button>
+            <button type="button" onClick={() => onWatch(selection.id)}>
+              Watch (Frontier)
             </button>
           </div>
         )}
@@ -859,40 +907,75 @@ function SearchView({
   const [q, setQ] = useState(initialQuery);
   const [statusFilter, setStatusFilter] = useState(initialStatus);
   const [hits, setHits] = useState<SearchHit[]>([]);
+  const [globalHits, setGlobalHits] = useState<GlobalSearchHit[]>([]);
+  const [global, setGlobal] = useState(false);
+  const [semantic, setSemantic] = useState(false);
   const [note, setNote] = useState("Search claims, names, and fragment text.");
 
   useEffect(() => {
     setQ(initialQuery);
     setStatusFilter(initialStatus);
     if (!initialQuery && !initialStatus) return;
+    runSearch(initialQuery, initialStatus, false, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialQuery, initialStatus, investigationId, asOf]);
+
+  function runSearch(q: string, statusFilter: string, useGlobal: boolean, useSemantic: boolean) {
+    const filter = {
+      ...(statusFilter ? { status: statusFilter, kind: "claim" as const } : {}),
+      ...(useSemantic ? { semantic: true } : {}),
+    };
+    if (useGlobal) {
+      api
+        .searchAll(q, asOf, filter)
+        .then((next) => {
+          setGlobalHits(next);
+          setHits([]);
+          setNote(next.length ? `${next.length} cross-investigation hits` : "No hits.");
+        })
+        .catch((error: unknown) => setNote(message(error)));
+      return;
+    }
     api
-      .search(investigationId, initialQuery, asOf, initialStatus ? { status: initialStatus, kind: "claim" } : undefined)
+      .search(investigationId, q, asOf, filter)
       .then((next) => {
         setHits(next);
+        setGlobalHits([]);
         setNote(next.length ? `${next.length} hits` : "No hits.");
       })
       .catch((error: unknown) => setNote(message(error)));
-  }, [initialQuery, initialStatus, investigationId, asOf]);
+  }
 
   return (
     <section className="search">
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          api
-            .search(investigationId, q, asOf, statusFilter ? { status: statusFilter, kind: "claim" } : undefined)
-            .then((next) => {
-              setHits(next);
-              setNote(next.length ? `${next.length} hits` : "No hits.");
-            })
-            .catch((error: unknown) => setNote(message(error)));
+          runSearch(q, statusFilter, global, semantic);
         }}
       >
         <input aria-label="Search evidence" value={q} onChange={(event) => setQ(event.target.value)} placeholder="Search the ledger" />
+        <label>
+          <input type="checkbox" checked={semantic} onChange={(event) => setSemantic(event.target.checked)} />
+          Semantic tokens
+        </label>
+        <label>
+          <input type="checkbox" checked={global} onChange={(event) => setGlobal(event.target.checked)} />
+          All investigations (ECHO)
+        </label>
         <button type="submit">Search</button>
       </form>
       <p className="muted">{note}</p>
       <ul>
+        {globalHits.map((hit) => (
+          <li key={`${hit.investigationId}-${hit.kind}-${hit.id}`}>
+            <button type="button" onClick={() => onSelect({ kind: hit.kind, id: hit.id })}>
+              <span className="kind">{hit.investigationTitle}</span>
+              <strong>{hit.label}</strong>
+              <span>{hit.snippet}</span>
+            </button>
+          </li>
+        ))}
         {hits.map((hit) => (
           <li key={`${hit.kind}-${hit.id}`}>
             <button
@@ -951,6 +1034,130 @@ function edgePath(
 
 function clip(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
+
+function MapView({
+  dossier,
+  onSelect,
+}: {
+  dossier: Dossier;
+  onSelect: (kind: "artifact" | "claim", id: string) => void;
+}) {
+  const points = useMemo(() => buildMapPoints(dossier), [dossier]);
+  const projected = useMemo(() => projectToCanvas(points, 720, 360), [points]);
+  return (
+    <article className="dossier">
+      <header>
+        <p className="kicker">Geographic</p>
+        <h1>{dossier.investigation.title}</h1>
+        <p className="muted">Coordinates extracted from text. This is not verified ground truth.</p>
+      </header>
+      {points.length === 0 ? (
+        <p className="muted">No coordinates found in claims or artifacts yet.</p>
+      ) : (
+        <>
+          <svg className="map-canvas" viewBox="0 0 720 360" role="img" aria-label="Coordinate plot">
+            <rect width="720" height="360" fill="var(--panel)" />
+            {projected.map((point) => (
+              <g key={point.id}>
+                <circle cx={point.x} cy={point.y} r={6} fill="var(--amber)" />
+                <title>{point.label}</title>
+              </g>
+            ))}
+          </svg>
+          <ul>
+            {points.map((point) => (
+              <li key={point.id}>
+                <button type="button" onClick={() => onSelect(point.sourceKind, point.sourceId)}>
+                  {point.lat.toFixed(4)}, {point.lon.toFixed(4)} — {point.label}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </article>
+  );
+}
+
+function HypothesisLabView({
+  dossier,
+  onSave,
+}: {
+  dossier: Dossier;
+  onSave: (hypothesisId: string, falsificationCriteria: string, supportClaimIds: string[]) => void;
+}) {
+  return (
+    <article className="dossier">
+      <header>
+        <p className="kicker">Hypothesis laboratory</p>
+        <h1>{dossier.investigation.title}</h1>
+        <p className="muted">Competing explanations stay separate from claims until evidence warrants promotion.</p>
+      </header>
+      {dossier.hypotheses.length === 0 && <p className="muted">No hypotheses yet. Agents or inference findings will file them.</p>}
+      <ul>
+        {dossier.hypotheses.map((item) => (
+          <HypothesisLabRow key={item.id} hypothesis={item} claims={dossier.claims} onSave={onSave} />
+        ))}
+      </ul>
+      <section>
+        <h2>Frontier watches</h2>
+        {dossier.watches.length === 0 && <p className="muted">No watches. Add one from the Inspector.</p>}
+        <ul>
+          {dossier.watches.map((watch) => (
+            <li key={watch.id}>
+              <strong>{watch.label}</strong>
+              <span className="muted">{watch.recordedAt.slice(0, 10)}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+    </article>
+  );
+}
+
+function HypothesisLabRow({
+  hypothesis,
+  claims,
+  onSave,
+}: {
+  hypothesis: Dossier["hypotheses"][number];
+  claims: Dossier["claims"];
+  onSave: (hypothesisId: string, falsificationCriteria: string, supportClaimIds: string[]) => void;
+}) {
+  const [criteria, setCriteria] = useState(hypothesis.falsificationCriteria ?? "");
+  const [selected, setSelected] = useState<string[]>(hypothesis.supportClaimIds ?? []);
+  return (
+    <li className="lab-row">
+      <p>
+        <span className="badge hypothetical">{hypothesis.kind}</span> <strong>{hypothesis.author}</strong> {hypothesis.text}
+      </p>
+      <label>
+        Falsification criteria
+        <textarea value={criteria} onChange={(event) => setCriteria(event.target.value)} rows={2} />
+      </label>
+      <fieldset>
+        <legend>Supporting claims (ledger only, not merged)</legend>
+        {claims.map((claim) => (
+          <label key={claim.id}>
+            <input
+              type="checkbox"
+              checked={selected.includes(claim.id)}
+              onChange={(event) => {
+                setSelected((current) =>
+                  event.target.checked ? [...current, claim.id] : current.filter((id) => id !== claim.id),
+                );
+              }}
+            />
+            {clip(claim.text, 100)}
+          </label>
+        ))}
+      </fieldset>
+      <button type="button" onClick={() => onSave(hypothesis.id, criteria, selected)}>
+        Save lab record
+      </button>
+    </li>
+  );
 }
 
 function TimelineView({

@@ -1,0 +1,13 @@
+---
+description: Do not treat RABBIT//HOLE work as complete until overview coverage reaches 85%.
+alwaysApply: true
+---
+
+# Overview 85% completion gate
+
+`rabbithole_project_overview.md` is the acceptance standard.
+
+- Do **not** stop after commits, passing tests, or closing todo loops while measured overview coverage is below **85%**.
+- Score coverage against §03–§05 and §12–§14 using `docs/OVERVIEW_PROGRESS.md` (update it when capabilities land).
+- Prefer vertical slices that advance multiple checklist rows (provenance + UI + agents).
+- End pauses with: full-overview %, Foundation %, last commit, what shipped, what is next — never imply the vision is done below 85%.

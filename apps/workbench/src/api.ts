@@ -58,14 +58,60 @@ export const api = {
     return response.json() as Promise<Dossier>;
   },
 
-  async search(id: string, q: string, asOf: AsOf, filter?: { kind?: string; status?: string }): Promise<SearchHit[]> {
+  async search(
+    id: string,
+    q: string,
+    asOf: AsOf,
+    filter?: { kind?: string; status?: string; semantic?: boolean },
+  ): Promise<SearchHit[]> {
     const params = new URLSearchParams(query(asOf).replace(/^\?/, ""));
     if (q) params.set("q", q);
     if (filter?.kind) params.set("kind", filter.kind);
     if (filter?.status) params.set("status", filter.status);
+    if (filter?.semantic) params.set("semantic", "1");
     const response = await fetch(`/api/investigations/${id}/search?${params.toString()}`);
     if (!response.ok) return fail(response);
     return response.json() as Promise<SearchHit[]>;
+  },
+
+  async searchAll(
+    q: string,
+    asOf: AsOf,
+    filter?: { kind?: string; status?: string; semantic?: boolean },
+  ): Promise<import("./types").GlobalSearchHit[]> {
+    const params = new URLSearchParams(query(asOf).replace(/^\?/, ""));
+    if (q) params.set("q", q);
+    if (filter?.kind) params.set("kind", filter.kind);
+    if (filter?.status) params.set("status", filter.status);
+    if (filter?.semantic) params.set("semantic", "1");
+    const response = await fetch(`/api/search?${params.toString()}`);
+    if (!response.ok) return fail(response);
+    return response.json() as Promise<import("./types").GlobalSearchHit[]>;
+  },
+
+  async refineHypothesis(
+    id: string,
+    hypothesisId: string,
+    input: { falsificationCriteria: string; supportClaimIds: string[] },
+  ): Promise<Dossier> {
+    const response = await fetch(`/api/investigations/${id}/hypotheses/${hypothesisId}/refine`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    if (!response.ok) return fail(response);
+    return response.json() as Promise<Dossier>;
+  },
+
+  async addWatch(id: string, subjectId: string, label?: string): Promise<Dossier> {
+    const response = await fetch(`/api/investigations/${id}/watches`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ subjectId, label }),
+    });
+    if (!response.ok) return fail(response);
+    const body = (await response.json()) as { dossier: Dossier };
+    return body.dossier;
   },
 
   async exportArchive(id: string): Promise<unknown> {

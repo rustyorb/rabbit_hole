@@ -9,6 +9,7 @@ import type {
   GraphEdge,
   GraphNode,
   AgentCampaign,
+  GlobalSearchHit,
   Hypothesis,
   IdentityCandidate,
   IdentityMerge,
@@ -31,6 +32,7 @@ type Fold = {
   relationships: Relationship[];
   operations: Operation[];
   hypotheses: Hypothesis[];
+  watches: WatchTarget[];
   campaigns: AgentCampaign[];
   contradictions: { id: string; investigationId: string; claimId: string; otherClaimId: string }[];
   hidden: Set<string>;
@@ -53,6 +55,7 @@ export function project(events: StoredEvent[], asOf?: AsOf): Fold {
     relationships: [],
     operations: [],
     hypotheses: [],
+    watches: [],
     campaigns: [],
     contradictions: [],
     hidden: new Set(),
@@ -160,6 +163,7 @@ export function dossierFrom(events: StoredEvent[], investigationId: string, asOf
     relationships,
     operations,
     hypotheses: fold.hypotheses.filter((item) => item.investigationId === investigationId),
+    watches: fold.watches.filter((item) => item.investigationId === investigationId),
     agentCampaigns: fold.campaigns.filter((item) => item.investigationId === investigationId),
     identityCandidates,
     identityMerges: activeMerges.map((merge) => ({ id: merge.id, label: merge.label, entityIds: merge.entityIds })),
@@ -185,6 +189,7 @@ export function searchFold(
   const needle = query.trim().toLowerCase();
   const kind = filter?.kind ?? "";
   const status = filter?.status ?? "";
+  const semantic = filter?.semantic === true;
   if (!needle && !kind && !status) return [];
   const hits: SearchHit[] = [];
 
@@ -192,8 +197,8 @@ export function searchFold(
 
   if (allows("artifact") && !status) {
     for (const artifact of dossier.artifacts) {
-      const hay = `${artifact.title}\n${artifact.text ?? ""}`.toLowerCase();
-      if (needle && !hay.includes(needle)) continue;
+      const hay = `${artifact.title}\n${artifact.text ?? ""}`;
+      if (needle && !matchesHaystack(hay, needle, semantic)) continue;
       hits.push({
         kind: "artifact",
         id: artifact.id,
@@ -207,7 +212,7 @@ export function searchFold(
 
   if (allows("entity") && !status) {
     for (const entity of dossier.entities) {
-      if (needle && !entity.name.toLowerCase().includes(needle)) continue;
+      if (needle && !matchesHaystack(entity.name, needle, semantic)) continue;
       hits.push({
         kind: "entity",
         id: entity.id,
@@ -221,7 +226,7 @@ export function searchFold(
 
   if (allows("claim")) {
     for (const claim of dossier.claims) {
-      if (needle && !claim.text.toLowerCase().includes(needle)) continue;
+      if (needle && !matchesHaystack(claim.text, needle, semantic)) continue;
       if (status && claim.epistemic.status !== status) continue;
       hits.push({
         kind: "claim",
@@ -372,6 +377,29 @@ function apply(fold: Fold, event: StoredEvent): void {
         subjectId: payload["subjectId"] === null ? null : stringField(payload, "subjectId") || null,
         author: stringField(payload, "author") || "agent",
         kind: kind === "gap" || kind === "finding" ? kind : "inference",
+        falsificationCriteria: "",
+        supportClaimIds: [],
+        recordedAt: event.recordedAt,
+      });
+      return;
+    }
+    case "hypothesis.refined": {
+      const hypothesis = fold.hypotheses.find((item) => item.id === stringField(payload, "hypothesisId"));
+      if (!hypothesis) return;
+      if (typeof payload["falsificationCriteria"] === "string") {
+        hypothesis.falsificationCriteria = payload["falsificationCriteria"];
+      }
+      if (Array.isArray(payload["supportClaimIds"])) {
+        hypothesis.supportClaimIds = payload["supportClaimIds"].filter((item): item is string => typeof item === "string");
+      }
+      return;
+    }
+    case "investigation.watch_added": {
+      fold.watches.push({
+        id: event.streamId,
+        investigationId: stringField(payload, "investigationId"),
+        subjectId: stringField(payload, "subjectId"),
+        label: stringField(payload, "label") || stringField(payload, "subjectId"),
         recordedAt: event.recordedAt,
       });
       return;
@@ -445,6 +473,31 @@ function clip(text: string, max: number): string {
   const flat = text.replace(/\s+/g, " ").trim();
   if (flat.length <= max) return flat;
   return `${flat.slice(0, max - 1)}…`;
+}
+
+export function searchAllFold(
+  events: StoredEvent[],
+  query: string,
+  asOf?: AsOf,
+  filter?: SearchFilter,
+): GlobalSearchHit[] {
+  const fold = project(events, asOf);
+  const hits: GlobalSearchHit[] = [];
+  for (const investigation of fold.investigations.values()) {
+    for (const hit of searchFold(events, investigation.id, query, asOf, filter)) {
+      hits.push({ ...hit, investigationId: investigation.id, investigationTitle: investigation.title });
+    }
+  }
+  return hits.slice(0, 80);
+}
+
+function matchesHaystack(hay: string, needle: string, semantic: boolean): boolean {
+  const lowerHay = hay.toLowerCase();
+  const lowerNeedle = needle.toLowerCase();
+  if (lowerHay.includes(lowerNeedle)) return true;
+  if (!semantic) return false;
+  const tokens = lowerNeedle.split(/\s+/).filter((token) => token.length >= 3);
+  return tokens.length > 0 && tokens.some((token) => lowerHay.includes(token));
 }
 
 function traceShape(value: unknown): value is AgentCampaign["traces"][number] {

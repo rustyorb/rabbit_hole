@@ -13,6 +13,8 @@ export type {
   Hypothesis,
   GraphEdge,
   GraphNode,
+  GlobalSearchHit,
+  WatchTarget,
   AgentCampaign,
   AgentTraceRecord,
   CitationReport,

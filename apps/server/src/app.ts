@@ -28,6 +28,16 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
 
   app.get("/api/health", (c) => c.json({ ok: true, model: model?.id ?? null }));
 
+  app.get("/api/search", (c) => {
+    const kind = c.req.query("kind");
+    const status = c.req.query("status");
+    const filter: { kind?: string; status?: string; semantic?: boolean } = {};
+    if (kind) filter.kind = kind;
+    if (status) filter.status = status;
+    if (c.req.query("semantic") === "1" || c.req.query("semantic") === "true") filter.semantic = true;
+    return c.json(store.searchAll(c.req.query("q") ?? "", asOfFrom(c.req.query()), filter));
+  });
+
   app.get("/api/investigations", (c) => c.json(store.listInvestigations(asOfFrom(c.req.query()))));
 
   app.post("/api/investigations", async (c) => {
@@ -51,10 +61,33 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
   app.get("/api/investigations/:id/search", (c) => {
     const kind = c.req.query("kind");
     const status = c.req.query("status");
-    const filter: { kind?: string; status?: string } = {};
+    const filter: { kind?: string; status?: string; semantic?: boolean } = {};
     if (kind) filter.kind = kind;
     if (status) filter.status = status;
+    if (c.req.query("semantic") === "1" || c.req.query("semantic") === "true") filter.semantic = true;
     return c.json(store.search(c.req.param("id"), c.req.query("q") ?? "", asOfFrom(c.req.query()), filter));
+  });
+
+  app.post("/api/investigations/:id/hypotheses/:hypothesisId/refine", async (c) => {
+    const body = await readJson(c.req.raw);
+    const supportClaimIds = Array.isArray(body["supportClaimIds"])
+      ? body["supportClaimIds"].filter((item): item is string => typeof item === "string")
+      : undefined;
+    store.refineHypothesis({
+      investigationId: c.req.param("id"),
+      hypothesisId: c.req.param("hypothesisId"),
+      falsificationCriteria: typeof body["falsificationCriteria"] === "string" ? body["falsificationCriteria"] : undefined,
+      supportClaimIds,
+    });
+    return c.json(store.readInvestigation(c.req.param("id")));
+  });
+
+  app.post("/api/investigations/:id/watches", async (c) => {
+    const body = await readJson(c.req.raw);
+    const subjectId = typeof body["subjectId"] === "string" ? body["subjectId"] : "";
+    const label = typeof body["label"] === "string" ? body["label"] : undefined;
+    const result = store.addWatch({ investigationId: c.req.param("id"), subjectId, label });
+    return c.json({ watchId: result.watchId, dossier: store.readInvestigation(c.req.param("id")) });
   });
 
   app.get("/api/investigations/:id/export", (c) => c.json(store.exportInvestigation(c.req.param("id"))));

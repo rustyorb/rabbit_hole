@@ -121,6 +121,73 @@ describe("foundation provenance", () => {
     expect(store.readInvestigation(investigation.id)?.artifacts).toHaveLength(1);
   });
 
+  test("cross-investigation search returns hits from multiple dossiers", () => {
+    const store = tempStore();
+    const a = store.openInvestigation("Alpha");
+    const b = store.openInvestigation("Beta");
+    store.ingestDocument({
+      investigationId: a.id,
+      title: "A",
+      mediaType: "text/plain",
+      filename: null,
+      bytes: Buffer.from("Northline Instruments memo", "utf8"),
+      text: "Northline Instruments memo",
+      validFrom: null,
+      extraction: { claims: [], entities: [], mentions: [] },
+    });
+    store.ingestDocument({
+      investigationId: b.id,
+      title: "B",
+      mediaType: "text/plain",
+      filename: null,
+      bytes: Buffer.from("Harbor Station log", "utf8"),
+      text: "Harbor Station log",
+      validFrom: null,
+      extraction: { claims: [], entities: [], mentions: [] },
+    });
+    const hits = store.searchAll("Northline");
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits.some((hit) => hit.investigationTitle === "Alpha")).toBe(true);
+  });
+
+  test("hypothesis refine and watches persist", () => {
+    const store = tempStore();
+    const investigation = store.openInvestigation("Lab");
+    const ingested = store.ingestDocument({
+      investigationId: investigation.id,
+      title: "Note",
+      mediaType: "text/plain",
+      filename: null,
+      bytes: Buffer.from("Claim one. Claim two.", "utf8"),
+      text: "Claim one. Claim two.",
+      validFrom: null,
+      extraction: {
+        claims: [{ text: "Claim one.", start: 0, end: 10 }, { text: "Claim two.", start: 12, end: 22 }],
+        entities: [],
+        mentions: [],
+      },
+    });
+    const { hypothesisId } = store.proposeHypothesis({
+      investigationId: investigation.id,
+      text: "Both claims describe the same shipment.",
+      subjectId: null,
+      author: "investigator",
+      kind: "inference",
+    });
+    const claimId = ingested.claimIds[0] ?? "";
+    store.refineHypothesis({
+      investigationId: investigation.id,
+      hypothesisId,
+      falsificationCriteria: "Would fail if claim texts describe different dates.",
+      supportClaimIds: claimId ? [claimId] : [],
+    });
+    if (claimId) store.addWatch({ investigationId: investigation.id, subjectId: claimId });
+    const dossier = store.readInvestigation(investigation.id);
+    const hypothesis = dossier?.hypotheses.find((item) => item.id === hypothesisId);
+    expect(hypothesis?.falsificationCriteria).toContain("fail if");
+    expect(dossier?.watches.length).toBe(claimId ? 1 : 0);
+  });
+
   test("agent campaigns persist on the ledger", () => {
     const store = tempStore();
     const investigation = store.openInvestigation("Agents");

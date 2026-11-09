@@ -103,6 +103,7 @@ export type Dossier = {
   claims: Claim[];
   operations: Operation[];
   hypotheses: Hypothesis[];
+  watches: WatchTarget[];
   agentCampaigns: AgentCampaign[];
   identityCandidates: IdentityCandidate[];
   identityMerges: IdentityMerge[];
@@ -157,7 +158,21 @@ export type Hypothesis = {
   subjectId: string | null;
   author: string;
   kind: string;
+  falsificationCriteria: string;
+  supportClaimIds: string[];
   recordedAt: string;
 };
 
-export type ViewId = "graph" | "inspector" | "dossier" | "search" | "agents" | "timeline";
+export type WatchTarget = {
+  id: string;
+  subjectId: string;
+  label: string;
+  recordedAt: string;
+};
+
+export type GlobalSearchHit = SearchHit & {
+  investigationId: string;
+  investigationTitle: string;
+};
+
+export type ViewId = "graph" | "inspector" | "dossier" | "search" | "agents" | "timeline" | "map" | "lab";
