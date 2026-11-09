@@ -1,0 +1,164 @@
+export type EventType =
+  | "investigation.opened"
+  | "investigation.retitled"
+  | "artifact.preserved"
+  | "entity.noted"
+  | "claim.asserted"
+  | "relationship.linked"
+  | "contradiction.recorded"
+  | "operation.recorded";
+
+export type StoredEvent = {
+  id: string;
+  seq: number;
+  streamId: string;
+  type: EventType;
+  payload: Record<string, unknown>;
+  validFrom: string | null;
+  validTo: string | null;
+  recordedAt: string;
+  causedBy: string | null;
+  supersedes: string | null;
+};
+
+export type AsOf = {
+  recordedAt?: string;
+  validTime?: string;
+};
+
+export type EpistemicStatus =
+  | "hypothetical"
+  | "source_documented"
+  | "independently_corroborated"
+  | "contested";
+
+export type EpistemicAssessment = {
+  status: EpistemicStatus;
+  rule: string;
+  basis: string;
+  supportArtifactIds: string[];
+  contradictingClaimIds: string[];
+};
+
+export type Investigation = {
+  id: string;
+  title: string;
+  openedAt: string;
+};
+
+export type Artifact = {
+  id: string;
+  investigationId: string;
+  title: string;
+  mediaType: string;
+  sha256: string;
+  byteLength: number;
+  text: string | null;
+  filename: string | null;
+  validFrom: string | null;
+  recordedAt: string;
+};
+
+export type Entity = {
+  id: string;
+  investigationId: string;
+  name: string;
+  kind: string;
+  artifactId: string;
+  start: number;
+  end: number;
+};
+
+export type Claim = {
+  id: string;
+  investigationId: string;
+  text: string;
+  artifactId: string;
+  start: number;
+  end: number;
+  entityIds: string[];
+  validFrom: string | null;
+  epistemic: EpistemicAssessment;
+};
+
+export type Relationship = {
+  id: string;
+  investigationId: string;
+  fromId: string;
+  toId: string;
+  kind: string;
+};
+
+export type Operation = {
+  id: string;
+  investigationId: string;
+  kind: string;
+  status: string;
+  summary: string;
+  artifactId: string | null;
+  recordedAt: string;
+};
+
+export type IdentityCandidate = {
+  label: string;
+  entityIds: string[];
+  artifactIds: string[];
+};
+
+export type GraphNode = {
+  id: string;
+  kind: "artifact" | "claim" | "entity";
+  label: string;
+};
+
+export type GraphEdge = {
+  id: string;
+  from: string;
+  to: string;
+  kind: string;
+};
+
+export type Dossier = {
+  investigation: Investigation;
+  artifacts: Artifact[];
+  entities: Entity[];
+  claims: Claim[];
+  relationships: Relationship[];
+  operations: Operation[];
+  identityCandidates: IdentityCandidate[];
+  graph: { nodes: GraphNode[]; edges: GraphEdge[] };
+  eventCount: number;
+};
+
+export type SearchHit = {
+  kind: "claim" | "entity" | "artifact";
+  id: string;
+  label: string;
+  snippet: string;
+  artifactId: string | null;
+};
+
+export type Extraction = {
+  claims: { text: string; start: number; end: number }[];
+  entities: { text: string; start: number; end: number; kind: string }[];
+  mentions: { claimIndex: number; entityIndex: number }[];
+};
+
+export type IngestInput = {
+  investigationId: string;
+  title: string;
+  mediaType: string;
+  filename: string | null;
+  bytes: Buffer;
+  text: string | null;
+  validFrom: string | null;
+  extraction: Extraction;
+};
+
+export type IngestResult = {
+  artifactId: string;
+  duplicate: boolean;
+  claimIds: string[];
+  entityIds: string[];
+  operationId: string;
+};

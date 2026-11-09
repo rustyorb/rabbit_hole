@@ -1,0 +1,493 @@
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { dossierFrom, project, searchFold } from "./project.js";
+import type {
+  AsOf,
+  Dossier,
+  EventType,
+  IngestInput,
+  IngestResult,
+  Investigation,
+  SearchHit,
+  StoredEvent,
+  Artifact,
+} from "./types.js";
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS events (
+  id TEXT PRIMARY KEY,
+  seq INTEGER NOT NULL UNIQUE,
+  stream_id TEXT NOT NULL,
+  type TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  valid_from TEXT,
+  valid_to TEXT,
+  recorded_at TEXT NOT NULL,
+  caused_by TEXT,
+  supersedes TEXT
+);
+CREATE INDEX IF NOT EXISTS events_recorded ON events(recorded_at, seq);
+`;
+
+type EventRow = {
+  id: string;
+  seq: number;
+  stream_id: string;
+  type: string;
+  payload: string;
+  valid_from: string | null;
+  valid_to: string | null;
+  recorded_at: string;
+  caused_by: string | null;
+  supersedes: string | null;
+};
+
+export class StoreError extends Error {
+  constructor(
+    readonly code: "not_found" | "bad_request" | "too_large",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export type StoreOptions = {
+  dbPath: string;
+  blobDir: string;
+  now?: () => string;
+  id?: () => string;
+};
+
+export class EvidenceStore {
+  private constructor(
+    private readonly db: DatabaseSync,
+    private readonly blobDir: string,
+    private readonly now: () => string,
+    private readonly id: () => string,
+  ) {}
+
+  static open(options: StoreOptions): EvidenceStore {
+    mkdirSync(path.dirname(options.dbPath), { recursive: true });
+    mkdirSync(options.blobDir, { recursive: true });
+    const db = new DatabaseSync(options.dbPath);
+    db.exec(SCHEMA);
+    return new EvidenceStore(
+      db,
+      options.blobDir,
+      options.now ?? (() => new Date().toISOString()),
+      options.id ?? (() => randomUUID()),
+    );
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  listEvents(asOf?: AsOf): StoredEvent[] {
+    return this.load(asOf);
+  }
+
+  openInvestigation(title: string): Investigation {
+    const id = this.id();
+    const recordedAt = this.now();
+    const clean = title.trim() || "Untitled investigation";
+    this.tx(() => {
+      this.append({
+        id,
+        streamId: id,
+        type: "investigation.opened",
+        payload: { title: clean },
+        validFrom: null,
+        validTo: null,
+        recordedAt,
+        causedBy: null,
+        supersedes: null,
+      });
+    });
+    return { id, title: clean, openedAt: recordedAt };
+  }
+
+  retitle(investigationId: string, title: string): Investigation {
+    this.requireInvestigation(investigationId);
+    const clean = title.trim();
+    if (!clean) throw new StoreError("bad_request", "Title is empty.");
+    this.tx(() => {
+      this.append({
+        id: this.id(),
+        streamId: investigationId,
+        type: "investigation.retitled",
+        payload: { title: clean },
+        validFrom: null,
+        validTo: null,
+        recordedAt: this.now(),
+        causedBy: null,
+        supersedes: null,
+      });
+    });
+    const found = this.listInvestigations().find((item) => item.id === investigationId);
+    if (!found) throw new StoreError("not_found", "Investigation not found.");
+    return found;
+  }
+
+  listInvestigations(asOf?: AsOf): Investigation[] {
+    const events = this.load(asOf);
+    const map = new Map<string, Investigation>();
+    for (const event of events) {
+      if (event.type === "investigation.opened") {
+        const title = typeof event.payload["title"] === "string" ? event.payload["title"] : "Untitled investigation";
+        map.set(event.streamId, { id: event.streamId, title, openedAt: event.recordedAt });
+      }
+      if (event.type === "investigation.retitled") {
+        const current = map.get(event.streamId);
+        const title = typeof event.payload["title"] === "string" ? event.payload["title"] : "";
+        if (current && title) current.title = title;
+      }
+    }
+    return [...map.values()];
+  }
+
+  ingestDocument(input: IngestInput): IngestResult {
+    this.requireInvestigation(input.investigationId);
+    if (input.text && input.text.length > 1_000_000) {
+      throw new StoreError("too_large", "Text longer than 1,000,000 characters.");
+    }
+    const sha256 = createHash("sha256").update(input.bytes).digest("hex");
+    const existing = this.findArtifact(input.investigationId, sha256);
+    if (existing) {
+      const operationId = this.id();
+      this.tx(() => {
+        this.append({
+          id: operationId,
+          streamId: operationId,
+          type: "operation.recorded",
+          payload: {
+            investigationId: input.investigationId,
+            kind: "ingest.duplicate",
+            status: "skipped",
+            summary: `Duplicate of ${sha256.slice(0, 12)}. Extraction skipped.`,
+            artifactId: existing,
+          },
+          validFrom: null,
+          validTo: null,
+          recordedAt: this.now(),
+          causedBy: null,
+          supersedes: null,
+        });
+      });
+      return { artifactId: existing, duplicate: true, claimIds: [], entityIds: [], operationId };
+    }
+
+    const artifactId = this.id();
+    const operationId = this.id();
+    const recordedAt = this.now();
+    const entityIds: string[] = [];
+    const claimIds: string[] = [];
+    const blobPath = path.join(this.blobDir, sha256);
+
+    this.tx(() => {
+      if (!existsSync(blobPath)) writeFileSync(blobPath, input.bytes);
+      this.append({
+        id: operationId,
+        streamId: operationId,
+        type: "operation.recorded",
+        payload: {
+          investigationId: input.investigationId,
+          kind: "ingest.document",
+          status: "completed",
+          summary: `Preserved ${input.bytes.byteLength} bytes. ${input.extraction.entities.length} entities, ${input.extraction.claims.length} claims.`,
+          artifactId,
+        },
+        validFrom: null,
+        validTo: null,
+        recordedAt,
+        causedBy: null,
+        supersedes: null,
+      });
+      this.append({
+        id: artifactId,
+        streamId: artifactId,
+        type: "artifact.preserved",
+        payload: {
+          investigationId: input.investigationId,
+          title: input.title.trim() || "Untitled fragment",
+          mediaType: input.mediaType,
+          sha256,
+          byteLength: input.bytes.byteLength,
+          text: input.text,
+          filename: input.filename,
+        },
+        validFrom: input.validFrom,
+        validTo: null,
+        recordedAt,
+        causedBy: operationId,
+        supersedes: null,
+      });
+
+      input.extraction.entities.forEach((entity, index) => {
+        const entityId = this.id();
+        entityIds[index] = entityId;
+        this.append({
+          id: entityId,
+          streamId: entityId,
+          type: "entity.noted",
+          payload: {
+            investigationId: input.investigationId,
+            name: entity.text,
+            kind: entity.kind,
+            artifactId,
+            start: entity.start,
+            end: entity.end,
+          },
+          validFrom: input.validFrom,
+          validTo: null,
+          recordedAt,
+          causedBy: operationId,
+          supersedes: null,
+        });
+      });
+
+      input.extraction.claims.forEach((claim, index) => {
+        const claimId = this.id();
+        claimIds[index] = claimId;
+        this.append({
+          id: claimId,
+          streamId: claimId,
+          type: "claim.asserted",
+          payload: {
+            investigationId: input.investigationId,
+            text: claim.text,
+            artifactId,
+            start: claim.start,
+            end: claim.end,
+          },
+          validFrom: input.validFrom,
+          validTo: null,
+          recordedAt,
+          causedBy: operationId,
+          supersedes: null,
+        });
+        const sourced = this.id();
+        this.append({
+          id: sourced,
+          streamId: sourced,
+          type: "relationship.linked",
+          payload: {
+            investigationId: input.investigationId,
+            fromId: claimId,
+            toId: artifactId,
+            kind: "sourced_from",
+          },
+          validFrom: input.validFrom,
+          validTo: null,
+          recordedAt,
+          causedBy: operationId,
+          supersedes: null,
+        });
+      });
+
+      for (const mention of input.extraction.mentions) {
+        const claimId = claimIds[mention.claimIndex];
+        const entityId = entityIds[mention.entityIndex];
+        if (!claimId || !entityId) {
+          throw new StoreError("bad_request", "Extraction mention index is out of range.");
+        }
+        const linkId = this.id();
+        this.append({
+          id: linkId,
+          streamId: linkId,
+          type: "relationship.linked",
+          payload: {
+            investigationId: input.investigationId,
+            fromId: claimId,
+            toId: entityId,
+            kind: "mentions",
+          },
+          validFrom: input.validFrom,
+          validTo: null,
+          recordedAt,
+          causedBy: operationId,
+          supersedes: null,
+        });
+      }
+    });
+
+    return { artifactId, duplicate: false, claimIds, entityIds, operationId };
+  }
+
+  recordContradiction(investigationId: string, claimId: string, otherClaimId: string): { operationId: string; duplicate: boolean } {
+    const dossier = this.readInvestigation(investigationId);
+    if (!dossier) throw new StoreError("not_found", "Investigation not found.");
+    if (claimId === otherClaimId) throw new StoreError("bad_request", "A claim cannot contradict itself.");
+    const ids = new Set(dossier.claims.map((claim) => claim.id));
+    if (!ids.has(claimId) || !ids.has(otherClaimId)) {
+      throw new StoreError("bad_request", "Both claims must belong to this investigation.");
+    }
+    const already = dossier.relationships.some(
+      (rel) => rel.kind === "contradicts" && samePair(rel.fromId, rel.toId, claimId, otherClaimId),
+    ) || dossier.graph.edges.some(
+      (edge) => edge.kind === "contradicts" && samePair(edge.from, edge.to, claimId, otherClaimId),
+    );
+    if (already) {
+      const operationId = this.id();
+      this.tx(() => {
+        this.append({
+          id: operationId,
+          streamId: operationId,
+          type: "operation.recorded",
+          payload: {
+            investigationId,
+            kind: "contradiction.record",
+            status: "skipped",
+            summary: "Contradiction already recorded.",
+            artifactId: null,
+          },
+          validFrom: null,
+          validTo: null,
+          recordedAt: this.now(),
+          causedBy: null,
+          supersedes: null,
+        });
+      });
+      return { operationId, duplicate: true };
+    }
+
+    const operationId = this.id();
+    const contradictionId = this.id();
+    const recordedAt = this.now();
+    this.tx(() => {
+      this.append({
+        id: operationId,
+        streamId: operationId,
+        type: "operation.recorded",
+        payload: {
+          investigationId,
+          kind: "contradiction.record",
+          status: "completed",
+          summary: "Recorded a contradiction between two claims.",
+          artifactId: null,
+        },
+        validFrom: null,
+        validTo: null,
+        recordedAt,
+        causedBy: null,
+        supersedes: null,
+      });
+      this.append({
+        id: contradictionId,
+        streamId: contradictionId,
+        type: "contradiction.recorded",
+        payload: { investigationId, claimId, otherClaimId },
+        validFrom: null,
+        validTo: null,
+        recordedAt,
+        causedBy: operationId,
+        supersedes: null,
+      });
+    });
+    return { operationId, duplicate: false };
+  }
+
+  readInvestigation(investigationId: string, asOf?: AsOf): Dossier | null {
+    return dossierFrom(this.load(asOf), investigationId, asOf);
+  }
+
+  getArtifact(artifactId: string): Artifact | null {
+    return project(this.load()).artifacts.get(artifactId) ?? null;
+  }
+
+  search(investigationId: string, query: string, asOf?: AsOf): SearchHit[] {
+    if (!this.listInvestigations(asOf).some((item) => item.id === investigationId)) {
+      throw new StoreError("not_found", "Investigation not found.");
+    }
+    return searchFold(this.load(asOf), investigationId, query, asOf);
+  }
+
+  readBlob(sha256: string): Buffer | null {
+    if (!/^[a-f0-9]{64}$/.test(sha256)) return null;
+    const blobPath = path.join(this.blobDir, sha256);
+    if (!existsSync(blobPath)) return null;
+    return readFileSync(blobPath);
+  }
+
+  private requireInvestigation(investigationId: string): void {
+    const exists = this.listInvestigations().some((item) => item.id === investigationId);
+    if (!exists) throw new StoreError("not_found", "Investigation not found.");
+  }
+
+  private findArtifact(investigationId: string, sha256: string): string | null {
+    const dossier = this.readInvestigation(investigationId);
+    return dossier?.artifacts.find((artifact) => artifact.sha256 === sha256)?.id ?? null;
+  }
+
+  private load(asOf?: AsOf): StoredEvent[] {
+    const recordedAt = asOf?.recordedAt ?? null;
+    const rows = this.db
+      .prepare(
+        `SELECT id, seq, stream_id, type, payload, valid_from, valid_to, recorded_at, caused_by, supersedes
+         FROM events
+         WHERE (? IS NULL OR recorded_at <= ?)
+         ORDER BY seq ASC`,
+      )
+      .all(recordedAt, recordedAt) as EventRow[];
+    return rows.map(toEvent);
+  }
+
+  private tx(fn: () => void): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      fn();
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  private append(event: Omit<StoredEvent, "seq">): void {
+    const row = this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM events").get() as { seq: number };
+    const seq = row.seq + 1;
+    this.db
+      .prepare(
+        `INSERT INTO events
+          (id, seq, stream_id, type, payload, valid_from, valid_to, recorded_at, caused_by, supersedes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        event.id,
+        seq,
+        event.streamId,
+        event.type,
+        JSON.stringify(event.payload),
+        event.validFrom,
+        event.validTo,
+        event.recordedAt,
+        event.causedBy,
+        event.supersedes,
+      );
+  }
+}
+
+function toEvent(row: EventRow): StoredEvent {
+  return {
+    id: row.id,
+    seq: row.seq,
+    streamId: row.stream_id,
+    type: row.type as EventType,
+    payload: JSON.parse(row.payload) as Record<string, unknown>,
+    validFrom: row.valid_from,
+    validTo: row.valid_to,
+    recordedAt: row.recorded_at,
+    causedBy: row.caused_by,
+    supersedes: row.supersedes,
+  };
+}
+
+function samePair(a: string, b: string, c: string, d: string): boolean {
+  return (a === c && b === d) || (a === d && b === c);
+}
+
+export function openStore(options: StoreOptions): EvidenceStore {
+  return EvidenceStore.open(options);
+}

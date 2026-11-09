@@ -1,0 +1,688 @@
+import { useEffect, useMemo, useState } from "react";
+import { api } from "./api";
+import { samples } from "./samples";
+import type { AsOf, Claim, Dossier, Investigation, SearchHit, Selection, ViewId } from "./types";
+
+const emptyAsOf: AsOf = { recordedAt: "", validTime: "" };
+
+export function App() {
+  const [investigations, setInvestigations] = useState<Investigation[]>([]);
+  const [currentId, setCurrentId] = useState<string | null>(null);
+  const [dossier, setDossier] = useState<Dossier | null>(null);
+  const [view, setView] = useState<ViewId>("dossier");
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const [asOf, setAsOf] = useState<AsOf>(emptyAsOf);
+  const [status, setStatus] = useState("Ledger ready.");
+  const [command, setCommand] = useState("");
+  const [draft, setDraft] = useState("");
+  const [draftTitle, setDraftTitle] = useState("");
+  const [dragging, setDragging] = useState(false);
+
+  async function loadInvestigations(selectId?: string) {
+    const list = await api.investigations();
+    setInvestigations(list);
+    const next = selectId ?? currentId ?? list[0]?.id ?? null;
+    setCurrentId(next);
+    return next;
+  }
+
+  async function openDossier(id: string, frame: AsOf = asOf) {
+    const next = await api.dossier(id, frame);
+    setDossier(next);
+    setInvestigations((current) => current.map((item) => (item.id === id ? next.investigation : item)));
+    return next;
+  }
+
+  useEffect(() => {
+    loadInvestigations().catch((error: unknown) => setStatus(message(error)));
+    // Initial load only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!currentId) {
+      setDossier(null);
+      return;
+    }
+    openDossier(currentId, asOf).catch((error: unknown) => setStatus(message(error)));
+    // Reload when the investigation or the as-of frame changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentId, asOf.recordedAt, asOf.validTime]);
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      const tag = (event.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const next: Record<string, ViewId> = { g: "graph", i: "inspector", d: "dossier", s: "search" };
+      const viewId = next[event.key.toLowerCase()];
+      if (viewId) setView(viewId);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  async function createInvestigation(title: string) {
+    const created = await api.create(title.trim() || "Untitled investigation");
+    setInvestigations((current) => [created, ...current]);
+    setCurrentId(created.id);
+    setSelection(null);
+    setView("dossier");
+    setStatus(`Opened “${created.title}”.`);
+  }
+
+  async function fileFragment(input: { title: string; text: string; validFrom: string | null }) {
+    if (!currentId) {
+      const created = await api.create("Untitled investigation");
+      setInvestigations((current) => [created, ...current]);
+      setCurrentId(created.id);
+      const next = await api.dropText(created.id, input);
+      setDossier(next);
+      setView("inspector");
+      setSelection(next.artifacts[0] ? { kind: "artifact", id: next.artifacts[0].id } : null);
+      setStatus(next.artifacts.length ? `Preserved ${input.title}.` : "Fragment filed.");
+      return;
+    }
+    const next = await api.dropText(currentId, input);
+    setDossier(next);
+    setView("inspector");
+    const newest = next.artifacts[next.artifacts.length - 1];
+    if (newest) setSelection({ kind: "artifact", id: newest.id });
+    setStatus(`Preserved ${input.title}. ${next.claims.length} claims in the dossier.`);
+  }
+
+  async function onCommand(value: string) {
+    const trimmed = value.trim();
+    const lower = trimmed.toLowerCase();
+    setCommand("");
+    if (!trimmed) return;
+    if (lower === "graph" || lower === "g") return setView("graph");
+    if (lower === "inspector" || lower === "i") return setView("inspector");
+    if (lower === "dossier" || lower === "d") return setView("dossier");
+    if (lower === "search" || lower === "s") return setView("search");
+    if (lower.startsWith("new ")) return createInvestigation(trimmed.slice(4));
+    if (lower === "new") return createInvestigation("Untitled investigation");
+    if (lower.startsWith("rename ") && currentId) {
+      const title = trimmed.slice(7).trim();
+      const updated = await api.retitle(currentId, title);
+      setInvestigations((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+      if (dossier) setDossier({ ...dossier, investigation: updated });
+      setStatus(`Retitled to “${updated.title}”. The previous title stays in the log.`);
+      return;
+    }
+    setView("search");
+    setStatus(`Search “${trimmed}”.`);
+    setCommand(trimmed);
+  }
+
+  return (
+    <div className="shell">
+      <header className="top">
+        <div className="mark">
+          <span>RABBIT//HOLE</span>
+          <small>FOUNDATION</small>
+        </div>
+        <form
+          className="command"
+          onSubmit={(event) => {
+            event.preventDefault();
+            onCommand(command).catch((error: unknown) => setStatus(message(error)));
+          }}
+        >
+          <label htmlFor="command">Command</label>
+          <input
+            id="command"
+            value={command}
+            placeholder="graph, inspector, dossier, search, new <title>, rename <title>"
+            onChange={(event) => setCommand(event.target.value)}
+          />
+        </form>
+        <div className="asof">
+          <label>
+            Valid time
+            <input
+              type="date"
+              value={asOf.validTime}
+              onChange={(event) => setAsOf((current) => ({ ...current, validTime: event.target.value }))}
+            />
+          </label>
+          <label>
+            Recorded at
+            <input
+              type="datetime-local"
+              value={asOf.recordedAt}
+              onChange={(event) => setAsOf((current) => ({ ...current, recordedAt: event.target.value }))}
+            />
+          </label>
+          <button type="button" onClick={() => setAsOf(emptyAsOf)}>
+            Now
+          </button>
+        </div>
+      </header>
+
+      <aside className="rail">
+        <div className="rail-head">
+          <h2>Investigations</h2>
+          <button type="button" onClick={() => createInvestigation("Untitled investigation").catch((error: unknown) => setStatus(message(error)))}>
+            Open
+          </button>
+        </div>
+        <ul className="investigation-list">
+          {investigations.map((item) => (
+            <li key={item.id}>
+              <button
+                type="button"
+                className={item.id === currentId ? "selected" : ""}
+                onClick={() => {
+                  setCurrentId(item.id);
+                  setSelection(null);
+                }}
+              >
+                <strong>{item.title}</strong>
+                <span>{item.openedAt.slice(0, 10)}</span>
+              </button>
+            </li>
+          ))}
+          {investigations.length === 0 && <li className="empty">No investigations yet.</li>}
+        </ul>
+
+        <form
+          className={dragging ? "drop dragging" : "drop"}
+          onSubmit={(event) => {
+            event.preventDefault();
+            const text = draft.trim();
+            if (!text) return;
+            fileFragment({
+              title: draftTitle.trim() || "Text fragment",
+              text: draft,
+              validFrom: asOf.validTime || null,
+            })
+              .then(() => {
+                setDraft("");
+                setDraftTitle("");
+              })
+              .catch((error: unknown) => setStatus(message(error)));
+          }}
+          onDragOver={(event) => {
+            event.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(event) => {
+            event.preventDefault();
+            setDragging(false);
+            const file = event.dataTransfer.files[0];
+            if (!file || !currentId) {
+              if (file && !currentId) setStatus("Open an investigation before dropping a file.");
+              return;
+            }
+            api
+              .dropFile(currentId, file, asOf.validTime || null)
+              .then((next) => {
+                setDossier(next);
+                setView("inspector");
+                const newest = next.artifacts[next.artifacts.length - 1];
+                if (newest) setSelection({ kind: "artifact", id: newest.id });
+                setStatus(`Preserved ${file.name}.`);
+              })
+              .catch((error: unknown) => setStatus(message(error)));
+          }}
+        >
+          <h2>Drop</h2>
+          <input
+            aria-label="Fragment title"
+            placeholder="Fragment title"
+            value={draftTitle}
+            onChange={(event) => setDraftTitle(event.target.value)}
+          />
+          <textarea
+            aria-label="Fragment text"
+            placeholder="Paste a fragment. The original is hashed and kept. Claims stay tied to the passage."
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+          />
+          <div className="drop-actions">
+            <button type="submit">File fragment</button>
+            <label className="file">
+              Upload
+              <input
+                type="file"
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  if (!file || !currentId) {
+                    if (file) setStatus("Open an investigation before uploading.");
+                    return;
+                  }
+                  api
+                    .dropFile(currentId, file, asOf.validTime || null)
+                    .then((next) => {
+                      setDossier(next);
+                      setView("inspector");
+                      const newest = next.artifacts[next.artifacts.length - 1];
+                      if (newest) setSelection({ kind: "artifact", id: newest.id });
+                      setStatus(`Preserved ${file.name}.`);
+                    })
+                    .catch((error: unknown) => setStatus(message(error)));
+                }}
+              />
+            </label>
+          </div>
+          <div className="samples">
+            <button
+              type="button"
+              onClick={() =>
+                fileFragment(samples.memo).catch((error: unknown) => setStatus(message(error)))
+              }
+            >
+              File Northline memo
+            </button>
+            <button
+              type="button"
+              onClick={() => fileFragment(samples.log).catch((error: unknown) => setStatus(message(error)))}
+            >
+              File Harbor log
+            </button>
+          </div>
+        </form>
+      </aside>
+
+      <main className="stage">
+        <nav className="views" aria-label="Workbench views">
+          {(
+            [
+              ["dossier", "Dossier"],
+              ["inspector", "Inspector"],
+              ["graph", "Graph"],
+              ["search", "Search"],
+            ] as const
+          ).map(([id, label]) => (
+            <button key={id} type="button" className={view === id ? "active" : ""} onClick={() => setView(id)}>
+              {label}
+            </button>
+          ))}
+        </nav>
+        {!currentId || !dossier ? (
+          <section className="blank">
+            <p>Open an investigation, then file a fragment.</p>
+            <p>The ledger is append-only. Titles change by a new event. Claims are classified by rule, not by a model.</p>
+          </section>
+        ) : view === "graph" ? (
+          <GraphView
+            dossier={dossier}
+            selection={selection}
+            onSelect={(next) => {
+              setSelection(next);
+              setView("inspector");
+            }}
+          />
+        ) : view === "inspector" ? (
+          <Inspector
+            dossier={dossier}
+            selection={selection}
+            onSelect={setSelection}
+            onContradict={(claimId, otherClaimId) => {
+              api
+                .contradict(dossier.investigation.id, claimId, otherClaimId)
+                .then((next) => {
+                  setDossier(next);
+                  setStatus("Contradiction recorded. Both claims are now contested.");
+                })
+                .catch((error: unknown) => setStatus(message(error)));
+            }}
+          />
+        ) : view === "search" ? (
+          <SearchView
+            investigationId={dossier.investigation.id}
+            asOf={asOf}
+            initialQuery={command}
+            onSelect={(next) => {
+              setSelection(next);
+              setView("inspector");
+            }}
+          />
+        ) : (
+          <DossierView dossier={dossier} onSelect={(next) => {
+            setSelection(next);
+            setView("inspector");
+          }} />
+        )}
+      </main>
+
+      <footer>
+        <span>{status}</span>
+        <span>{dossier ? `${dossier.eventCount} events in view · append-only` : "append-only ledger"}</span>
+      </footer>
+    </div>
+  );
+}
+
+function DossierView({ dossier, onSelect }: { dossier: Dossier; onSelect: (selection: Selection) => void }) {
+  return (
+    <article className="dossier">
+      <header>
+        <p className="kicker">Dossier</p>
+        <h1>{dossier.investigation.title}</h1>
+      </header>
+      <section>
+        <h2>Fragments</h2>
+        {dossier.artifacts.length === 0 && <p className="muted">Nothing filed.</p>}
+        <ul>
+          {dossier.artifacts.map((artifact) => (
+            <li key={artifact.id}>
+              <button type="button" onClick={() => onSelect({ kind: "artifact", id: artifact.id })}>
+                <strong>{artifact.title}</strong>
+                <span>
+                  {artifact.validFrom ?? "valid time unknown"} · {artifact.byteLength} bytes · {artifact.sha256.slice(0, 12)}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
+      <section>
+        <h2>Claims</h2>
+        <ul className="claims">
+          {dossier.claims.map((claim) => (
+            <li key={claim.id}>
+              <button type="button" onClick={() => onSelect({ kind: "claim", id: claim.id })}>
+                <Badge epistemic={claim.epistemic} />
+                <span>{claim.text}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
+      {dossier.identityCandidates.length > 0 && (
+        <section>
+          <h2>Unmerged identities</h2>
+          <ul>
+            {dossier.identityCandidates.map((candidate) => (
+              <li key={candidate.label}>
+                <strong>{candidate.label}</strong>
+                <span>
+                  {candidate.entityIds.length} entities across {candidate.artifactIds.length} fragments. Not merged.
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <section>
+        <h2>Operations</h2>
+        <ol className="ops">
+          {dossier.operations.map((operation) => (
+            <li key={operation.id}>
+              <span>{operation.recordedAt.slice(0, 19).replace("T", " ")}</span>
+              <strong>{operation.kind}</strong>
+              <em>{operation.status}</em>
+              <span>{operation.summary}</span>
+            </li>
+          ))}
+        </ol>
+      </section>
+    </article>
+  );
+}
+
+function Inspector({
+  dossier,
+  selection,
+  onSelect,
+  onContradict,
+}: {
+  dossier: Dossier;
+  selection: Selection | null;
+  onSelect: (selection: Selection) => void;
+  onContradict: (claimId: string, otherClaimId: string) => void;
+}) {
+  const selectedClaim = selection?.kind === "claim" ? dossier.claims.find((claim) => claim.id === selection.id) : undefined;
+  const artifactId =
+    selection?.kind === "artifact"
+      ? selection.id
+      : selection?.kind === "claim"
+        ? selectedClaim?.artifactId
+        : selection?.kind === "entity"
+          ? dossier.entities.find((entity) => entity.id === selection.id)?.artifactId
+          : dossier.artifacts[0]?.id;
+  const artifact = dossier.artifacts.find((item) => item.id === artifactId);
+  const visibleClaims =
+    selection?.kind === "entity"
+      ? dossier.claims.filter((claim) => claim.entityIds.includes(selection.id))
+      : artifact
+        ? dossier.claims.filter((claim) => claim.artifactId === artifact.id)
+        : dossier.claims;
+  const [otherId, setOtherId] = useState("");
+
+  return (
+    <section className="inspector">
+      <div className="claim-column">
+        <h2>{artifact?.title ?? "Claims"}</h2>
+        <ul>
+          {visibleClaims.map((claim) => (
+            <li key={claim.id}>
+              <button
+                type="button"
+                className={selectedClaim?.id === claim.id ? "selected" : ""}
+                onClick={() => onSelect({ kind: "claim", id: claim.id })}
+              >
+                <Badge epistemic={claim.epistemic} />
+                <span>{claim.text}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        {selectedClaim && (
+          <form
+            key={selectedClaim.id}
+            className="contradict"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (otherId) onContradict(selectedClaim.id, otherId);
+            }}
+          >
+            <p>{selectedClaim.epistemic.basis}</p>
+            <p className="rule">{selectedClaim.epistemic.rule}</p>
+            <label>
+              Contradicts
+              <select value={otherId} onChange={(event) => setOtherId(event.target.value)}>
+                <option value="">Choose a claim</option>
+                {dossier.claims
+                  .filter((claim) => claim.id !== selectedClaim.id)
+                  .map((claim) => (
+                    <option key={claim.id} value={claim.id}>
+                      {claim.text.slice(0, 80)}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <button type="submit" disabled={!otherId}>
+              Record contradiction
+            </button>
+          </form>
+        )}
+      </div>
+      <div className="source-column">
+        {artifact ? (
+          <>
+            <header>
+              <h2>{artifact.title}</h2>
+              <p>
+                {artifact.mediaType} · sha256 {artifact.sha256.slice(0, 16)} · {artifact.validFrom ?? "no valid time"}
+              </p>
+            </header>
+            {artifact.mediaType.startsWith("image/") && (
+              <img src={`/api/artifacts/${artifact.id}/content`} alt={artifact.title} />
+            )}
+            {artifact.text ? (
+              <SourceText text={artifact.text} claim={selectedClaim} />
+            ) : (
+              <p className="muted">No text extracted. The bytes are preserved.</p>
+            )}
+          </>
+        ) : (
+          <p className="muted">Select a fragment.</p>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function SourceText({ text, claim }: { text: string; claim: Claim | undefined }) {
+  if (!claim || claim.end <= claim.start || claim.end > text.length) return <p className="source">{text}</p>;
+  return (
+    <p className="source">
+      {text.slice(0, claim.start)}
+      <mark>{text.slice(claim.start, claim.end)}</mark>
+      {text.slice(claim.end)}
+    </p>
+  );
+}
+
+function GraphView({
+  dossier,
+  selection,
+  onSelect,
+}: {
+  dossier: Dossier;
+  selection: Selection | null;
+  onSelect: (selection: Selection) => void;
+}) {
+  const layout = useMemo(() => place(dossier.graph.nodes), [dossier.graph.nodes]);
+  return (
+    <div className="graph-scroll">
+      <svg width={layout.width} height={layout.height} role="img" aria-label="Evidence graph">
+        {dossier.graph.edges.map((edge) => {
+          const from = layout.positions.get(edge.from);
+          const to = layout.positions.get(edge.to);
+          if (!from || !to) return null;
+          const active = selection && (selection.id === edge.from || selection.id === edge.to);
+          return (
+            <path
+              key={edge.id}
+              d={edgePath(from, to)}
+              className={edge.kind === "contradicts" ? "edge contradicts" : active ? "edge active" : "edge"}
+            />
+          );
+        })}
+        {dossier.graph.nodes.map((node) => {
+          const box = layout.positions.get(node.id);
+          if (!box) return null;
+          const active = selection?.id === node.id;
+          return (
+            <g key={node.id} transform={`translate(${box.x} ${box.y})`} onClick={() => onSelect({ kind: node.kind, id: node.id })}>
+              <rect width={box.w} height={box.h} rx="2" className={`node ${node.kind}${active ? " active" : ""}`} />
+              <text x="12" y="22" className="node-kind">
+                {node.kind}
+              </text>
+              <text x="12" y="42" className="node-label">
+                {clip(node.label, 32)}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
+}
+
+function SearchView({
+  investigationId,
+  asOf,
+  initialQuery,
+  onSelect,
+}: {
+  investigationId: string;
+  asOf: AsOf;
+  initialQuery: string;
+  onSelect: (selection: Selection) => void;
+}) {
+  const [q, setQ] = useState(initialQuery);
+  const [hits, setHits] = useState<SearchHit[]>([]);
+  const [note, setNote] = useState("Search claims, names, and fragment text.");
+
+  useEffect(() => {
+    setQ(initialQuery);
+  }, [initialQuery]);
+
+  return (
+    <section className="search">
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          api
+            .search(investigationId, q, asOf)
+            .then((next) => {
+              setHits(next);
+              setNote(next.length ? `${next.length} hits` : "No hits.");
+            })
+            .catch((error: unknown) => setNote(message(error)));
+        }}
+      >
+        <input aria-label="Search evidence" value={q} onChange={(event) => setQ(event.target.value)} placeholder="Search the ledger" />
+        <button type="submit">Search</button>
+      </form>
+      <p className="muted">{note}</p>
+      <ul>
+        {hits.map((hit) => (
+          <li key={`${hit.kind}-${hit.id}`}>
+            <button
+              type="button"
+              onClick={() => onSelect({ kind: hit.kind, id: hit.id })}
+            >
+              <span className="kind">{hit.kind}</span>
+              <strong>{hit.label}</strong>
+              <span>{hit.snippet}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function Badge({ epistemic }: { epistemic: Claim["epistemic"] }) {
+  return <span className={`badge ${epistemic.status}`}>{epistemic.status.replaceAll("_", " ")}</span>;
+}
+
+function place(nodes: Dossier["graph"]["nodes"]) {
+  const columns = { artifact: 24, claim: 340, entity: 680 };
+  const grouped = {
+    artifact: nodes.filter((node) => node.kind === "artifact"),
+    claim: nodes.filter((node) => node.kind === "claim"),
+    entity: nodes.filter((node) => node.kind === "entity"),
+  };
+  const positions = new Map<string, { x: number; y: number; w: number; h: number }>();
+  let height = 120;
+  for (const kind of ["artifact", "claim", "entity"] as const) {
+    grouped[kind].forEach((node, index) => {
+      const y = 28 + index * 84;
+      positions.set(node.id, { x: columns[kind], y, w: 270, h: 64 });
+      height = Math.max(height, y + 100);
+    });
+  }
+  return { positions, width: 990, height };
+}
+
+function edgePath(
+  from: { x: number; y: number; w: number; h: number },
+  to: { x: number; y: number; w: number; h: number },
+): string {
+  const y1 = from.y + from.h / 2;
+  const y2 = to.y + to.h / 2;
+  if (Math.abs(from.x - to.x) < 8) {
+    const x = from.x + from.w;
+    return `M ${x} ${y1} C ${x + 48} ${y1}, ${x + 48} ${y2}, ${to.x + to.w} ${y2}`;
+  }
+  const x1 = from.x + from.w;
+  const x2 = to.x;
+  const mid = (x1 + x2) / 2;
+  return `M ${x1} ${y1} C ${mid} ${y1}, ${mid} ${y2}, ${x2} ${y2}`;
+}
+
+function clip(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : "Something failed.";
+}
