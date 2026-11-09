@@ -1,0 +1,17 @@
+{
+  "name": "rabbit-hole",
+  "private": true,
+  "version": "0.1.0",
+  "description": "RABBIT//HOLE — autonomous investigative intelligence engine",
+  "type": "module",
+  "packageManager": "pnpm@12.18.0",
+  "scripts": {
+    "build": "pnpm -r run build",
+    "dev": "pnpm --parallel --filter @rabbit-hole/server --filter @rabbit-hole/workbench run dev",
+    "test": "pnpm -r run test",
+    "typecheck": "pnpm -r run typecheck"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
