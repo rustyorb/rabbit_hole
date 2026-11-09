@@ -242,8 +242,16 @@ export type Dossier = {
   identityMerges: IdentityMerge[];
   openQuestions: OpenQuestion[];
   citation: CitationReport;
-  graph: { nodes: GraphNode[]; edges: GraphEdge[] };
+  graph: { nodes: GraphNode[]; edges: GraphEdge[]; analytics: GraphAnalytics };
   eventCount: number;
+};
+
+export type GraphAnalytics = {
+  components: { id: string; nodeIds: string[] }[];
+  degree: Record<string, number>;
+  isolated: string[];
+  hubs: { id: string; degree: number }[];
+  bridges: string[];
 };
 
 export type SearchHit = {

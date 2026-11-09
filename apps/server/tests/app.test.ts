@@ -119,6 +119,35 @@ describe("ledger api", () => {
     expect(hits.some((hit) => hit.investigationTitle === "One")).toBe(true);
   });
 
+  test("graph diff reports what a later drop added and which claims were relabeled", async () => {
+    const application = app();
+    const created = await postJson(application, "/api/investigations", { title: "Delta" });
+    const investigation = (await created.json()) as { id: string };
+    await postJson(application, `/api/investigations/${investigation.id}/drop`, {
+      title: "Memo",
+      text: "Northline Instruments lists Kite-4 as withdrawn in 1981.",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const from = new Date().toISOString();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await postJson(application, `/api/investigations/${investigation.id}/drop`, {
+      title: "Log",
+      text: "Northline Instruments lists Kite-4 as withdrawn in 1979.",
+    });
+    const missing = await application.request(`/api/investigations/${investigation.id}/graph/diff`);
+    expect(missing.status).toBe(400);
+    const response = await application.request(`/api/investigations/${investigation.id}/graph/diff?from=${encodeURIComponent(from)}`);
+    expect(response.status).toBe(200);
+    const diff = (await response.json()) as {
+      addedNodes: { kind: string; label: string }[];
+      removedNodes: unknown[];
+      relabeled: { before: string; after: string }[];
+    };
+    expect(diff.addedNodes.some((node) => node.kind === "artifact" && node.label === "Log")).toBe(true);
+    expect(diff.removedNodes).toEqual([]);
+    expect(diff.relabeled.some((item) => item.after === "contested")).toBe(true);
+  });
+
   test("unknown investigation is a 404", async () => {
     const application = app();
     const response = await application.request("/api/investigations/missing");

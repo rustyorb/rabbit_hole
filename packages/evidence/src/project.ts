@@ -1,4 +1,5 @@
 import { classifyClaim } from "./epistemic.js";
+import { analyzeGraph } from "./graph.js";
 import { assessCitations } from "./lineage.js";
 import type {
   Artifact,
@@ -181,7 +182,7 @@ export function dossierFrom(events: StoredEvent[], investigationId: string, asOf
       artifacts.map((artifact) => artifact.id),
       cites,
     ),
-    graph: { nodes, edges },
+    graph: { nodes, edges, analytics: analyzeGraph(nodes, edges) },
     eventCount: events.length,
   };
 }

@@ -9,7 +9,7 @@ import {
   type LanguageModel,
   type ToolOptions,
 } from "@rabbit-hole/agents";
-import { StoreError, type AsOf, type EvidenceStore } from "@rabbit-hole/evidence";
+import { StoreError, diffDossiers, type AsOf, type EvidenceStore } from "@rabbit-hole/evidence";
 import { extractPdfText, extractText, fetchRemotePage } from "@rabbit-hole/ingest";
 
 export function createApp(store: EvidenceStore, options?: { model?: LanguageModel | null; toolOptions?: ToolOptions }): Hono {
@@ -68,6 +68,18 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
     const dossier = store.readInvestigation(c.req.param("id"), asOfFrom(c.req.query()));
     if (!dossier) return c.json({ error: "not_found", message: "Investigation not found." }, 404);
     return c.json(dossier);
+  });
+
+  app.get("/api/investigations/:id/graph/diff", (c) => {
+    const query = c.req.query();
+    const from = query["from"];
+    const to = query["to"];
+    if (!from) return c.json({ error: "bad_request", message: "from (recordedAt ISO timestamp) is required." }, 400);
+    const before = store.readInvestigation(c.req.param("id"), { recordedAt: from });
+    const after = store.readInvestigation(c.req.param("id"), to ? { recordedAt: to } : undefined);
+    if (!after) return c.json({ error: "not_found", message: "Investigation not found." }, 404);
+    const empty = { ...after, graph: { nodes: [], edges: [], analytics: after.graph.analytics }, claims: [] };
+    return c.json({ from, to: to ?? null, ...diffDossiers(before ?? (empty as typeof after), after) });
   });
 
   app.get("/api/investigations/:id/search", (c) => {

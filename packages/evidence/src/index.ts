@@ -1,5 +1,7 @@
 export { classifyClaim, normalizeProposition } from "./epistemic.js";
 export { assessCitations } from "./lineage.js";
+export { analyzeGraph, diffDossiers } from "./graph.js";
+export type { GraphDiff } from "./graph.js";
 export { openStore, EvidenceStore, StoreError } from "./store.js";
 export type {
   Artifact,
@@ -11,6 +13,7 @@ export type {
   EpistemicStatus,
   Extraction,
   Hypothesis,
+  GraphAnalytics,
   GraphEdge,
   GraphNode,
   GlobalSearchHit,
