@@ -613,6 +613,7 @@ export function App() {
                     `${result.changed.length} changed`,
                     `${result.traces.length} agent run${result.traces.length === 1 ? "" : "s"}`,
                     `${result.skipped.length} skipped`,
+                    `${result.pending.length} pending approval`,
                   ];
                   setStatus(`Frontier pass: ${parts.join(", ")}.${result.briefingId ? " Briefing on the ledger." : ""}`);
                 })
@@ -637,6 +638,18 @@ export function App() {
                   : "claim";
               setSelection({ kind, id: subjectId });
               setView("inspector");
+            }}
+            onPolicy={(input) => {
+              api
+                .setFrontierPolicy(dossier.investigation.id, input)
+                .then((next) => {
+                  setDossier(next);
+                  const policy = next.frontierPolicy;
+                  setStatus(
+                    `Contract recorded: fetch ${policy.autoFetch ? "auto" : "ask"}, burrow ${policy.autoBurrow ? "auto" : "ask"}, hosts ${policy.allowedHosts.length ? policy.allowedHosts.join(", ") : "any"}, ${policy.maxTurnsPerPass} turns/pass.`,
+                  );
+                })
+                .catch((error: unknown) => setStatus(message(error)));
             }}
           />
         ) : view === "search" ? (
@@ -1503,6 +1516,7 @@ function AgentsView({
   onScheduleSaved,
   onRaiseBudget,
   onSelectSubject,
+  onPolicy,
 }: {
   dossier: Dossier;
   modelNote: string;
@@ -1512,6 +1526,7 @@ function AgentsView({
   onScheduleSaved: (dossier: Dossier) => void;
   onRaiseBudget: (limit: number) => void;
   onSelectSubject: (subjectId: string) => void;
+  onPolicy: (input: { autoFetch?: boolean; autoBurrow?: boolean; allowedHosts?: string[]; maxTurnsPerPass?: number }) => void;
 }) {
   const steps = dossier.operations.filter((operation) => operation.kind.startsWith("agent."));
   const toolSteps = steps.filter((operation) => operation.kind === "agent.tool");
@@ -1564,6 +1579,82 @@ function AgentsView({
             {dossier.frontierSchedule.nextDueAt.slice(0, 16).replace("T", " ")}
           </p>
         )}
+      </section>
+      <section>
+        <h2>Execution contract</h2>
+        <p className="muted">
+          What the Frontier may do unasked. Everything else is listed below as a pending decision. Each change is appended to the
+          ledger.
+        </p>
+        <div className="policy">
+          <label>
+            <input
+              type="checkbox"
+              checked={dossier.frontierPolicy.autoFetch}
+              onChange={(event) => onPolicy({ autoFetch: event.target.checked })}
+            />
+            Fetch sources automatically
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={dossier.frontierPolicy.autoBurrow}
+              onChange={(event) => onPolicy({ autoBurrow: event.target.checked })}
+            />
+            Burrow automatically
+          </label>
+          <label>
+            Authorized hosts
+            <input
+              type="text"
+              defaultValue={dossier.frontierPolicy.allowedHosts.join(", ")}
+              placeholder="any host (comma-separated to restrict)"
+              onBlur={(event) => {
+                const hosts = event.target.value.split(/[,\s]+/).filter(Boolean);
+                if (hosts.join(",") !== dossier.frontierPolicy.allowedHosts.join(",")) onPolicy({ allowedHosts: hosts });
+              }}
+            />
+          </label>
+          <label>
+            Turns per pass
+            <input
+              type="number"
+              min={1}
+              max={200}
+              defaultValue={dossier.frontierPolicy.maxTurnsPerPass}
+              onBlur={(event) => {
+                const value = Number(event.target.value);
+                if (value > 0 && value !== dossier.frontierPolicy.maxTurnsPerPass) onPolicy({ maxTurnsPerPass: value });
+              }}
+            />
+          </label>
+        </div>
+      </section>
+      <section>
+        <h2>Research opportunities</h2>
+        {dossier.opportunities.length === 0 && <p className="muted">Nothing is waiting: no watches, open questions, or echoes to act on.</p>}
+        <ol className="opportunities">
+          {dossier.opportunities.map((item) => (
+            <li key={`${item.kind}-${item.target ?? item.subjectId}`} className={item.automatic ? "" : "pending"}>
+              <div>
+                <span className={`badge ${item.automatic ? "auto" : "pending"}`}>{item.automatic ? "auto" : "pending decision"}</span>
+                <span className="kind">{item.kind.replace(/_/g, " ")}</span>
+                <span className="score">{item.score}</span>
+              </div>
+              <button type="button" className="link" onClick={() => onSelectSubject(item.subjectId)}>
+                {item.label}
+              </button>
+              <p className="muted small">{item.reasons.join(" · ")}</p>
+              {!item.automatic && item.kind !== "change_check" && item.kind !== "missing_source" ? (
+                <div className="drop-actions">
+                  <button type="button" onClick={() => onInvestigate(item.subjectId)}>
+                    Approve: burrow now
+                  </button>
+                </div>
+              ) : null}
+            </li>
+          ))}
+        </ol>
       </section>
       <section>
         <h2>Discovery briefings</h2>

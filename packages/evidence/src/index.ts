@@ -3,6 +3,8 @@ export { assessCitations } from "./lineage.js";
 export { analyzeGraph, diffDossiers } from "./graph.js";
 export type { GraphDiff } from "./graph.js";
 export { openStore, EvidenceStore, StoreError } from "./store.js";
+export { rankOpportunities } from "./project.js";
+export { DEFAULT_FRONTIER_POLICY } from "./types.js";
 export type {
   Artifact,
   AsOf,
@@ -12,6 +14,8 @@ export type {
   EpistemicAssessment,
   EpistemicStatus,
   Extraction,
+  FrontierPolicy,
+  Opportunity,
   Hypothesis,
   Echo,
   GraphAnalytics,

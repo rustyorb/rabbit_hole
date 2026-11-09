@@ -223,6 +223,24 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
     return c.json({ ...result, dossier: store.readInvestigation(c.req.param("id")) });
   });
 
+  app.post("/api/investigations/:id/frontier/policy", async (c) => {
+    const body = await readJson(c.req.raw);
+    const hosts = Array.isArray(body["allowedHosts"])
+      ? body["allowedHosts"].filter((item): item is string => typeof item === "string")
+      : typeof body["allowedHosts"] === "string"
+        ? body["allowedHosts"].split(/[,\s]+/).filter(Boolean)
+        : undefined;
+    const maxTurns = numberBody(body, "maxTurnsPerPass");
+    const result = store.setFrontierPolicy({
+      investigationId: c.req.param("id"),
+      autoFetch: typeof body["autoFetch"] === "boolean" ? body["autoFetch"] : undefined,
+      autoBurrow: typeof body["autoBurrow"] === "boolean" ? body["autoBurrow"] : undefined,
+      allowedHosts: hosts,
+      maxTurnsPerPass: maxTurns ?? undefined,
+    });
+    return c.json({ ...result, dossier: store.readInvestigation(c.req.param("id")) });
+  });
+
   app.post("/api/investigations/:id/frontier", async (c) => {
     const body = await readJson(c.req.raw);
     try {

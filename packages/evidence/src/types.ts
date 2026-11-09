@@ -17,6 +17,7 @@ export type EventType =
   | "hypothesis.refined"
   | "investigation.watch_added"
   | "investigation.frontier_scheduled"
+  | "investigation.policy_set"
   | "agent.campaign.recorded";
 
 export type StoredEvent = {
@@ -179,6 +180,44 @@ export type FrontierSchedule = {
   recordedAt: string;
 };
 
+/**
+ * The execution contract for autonomous work on one investigation. What is not
+ * authorized here is reported as a pending decision instead of being done.
+ */
+export type FrontierPolicy = {
+  investigationId: string;
+  /** Re-fetch watched sources and fetch cited sources without asking. */
+  autoFetch: boolean;
+  /** Launch burrows on conflicts, watches, and open questions without asking. */
+  autoBurrow: boolean;
+  /** Hostnames the Frontier may fetch from; empty means any host the tools allow. */
+  allowedHosts: string[];
+  /** Model turns one pass may spend across all burrows. */
+  maxTurnsPerPass: number;
+  recordedAt: string;
+};
+
+export const DEFAULT_FRONTIER_POLICY: Omit<FrontierPolicy, "investigationId" | "recordedAt"> = {
+  autoFetch: true,
+  autoBurrow: true,
+  allowedHosts: [],
+  maxTurnsPerPass: 12,
+};
+
+/** A ranked piece of autonomous work, scored by expected information gain and novelty. */
+export type Opportunity = {
+  kind: "change_check" | "missing_source" | "conflict" | "echo_disagreement" | "watch" | "question";
+  subjectId: string;
+  /** URL for fetch work, else null. */
+  target: string | null;
+  label: string;
+  objective: string;
+  score: number;
+  reasons: string[];
+  /** Under the current policy, would a Frontier pass do this unasked? */
+  automatic: boolean;
+};
+
 /** A source-linked record of what an autonomous run changed and what it recommends. */
 export type Briefing = {
   id: string;
@@ -256,6 +295,8 @@ export type Dossier = {
   hypotheses: Hypothesis[];
   watches: WatchTarget[];
   frontierSchedule: FrontierSchedule | null;
+  frontierPolicy: FrontierPolicy;
+  opportunities: Opportunity[];
   briefings: Briefing[];
   agentCampaigns: AgentCampaign[];
   identityCandidates: IdentityCandidate[];

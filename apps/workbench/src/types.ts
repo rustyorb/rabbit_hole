@@ -91,6 +91,26 @@ export type OpenQuestion = {
   resolution: string;
 };
 
+export type FrontierPolicy = {
+  investigationId: string;
+  autoFetch: boolean;
+  autoBurrow: boolean;
+  allowedHosts: string[];
+  maxTurnsPerPass: number;
+  recordedAt: string;
+};
+
+export type Opportunity = {
+  kind: "change_check" | "missing_source" | "conflict" | "echo_disagreement" | "watch" | "question";
+  subjectId: string;
+  target: string | null;
+  label: string;
+  objective: string;
+  score: number;
+  reasons: string[];
+  automatic: boolean;
+};
+
 export type Echo = {
   kind: "entity" | "artifact" | "claim";
   label: string;
@@ -128,6 +148,8 @@ export type Dossier = {
   hypotheses: Hypothesis[];
   watches: WatchTarget[];
   frontierSchedule: { intervalHours: number; nextDueAt: string; recordedAt: string } | null;
+  frontierPolicy: FrontierPolicy;
+  opportunities: Opportunity[];
   briefings: Briefing[];
   agentCampaigns: AgentCampaign[];
   identityCandidates: IdentityCandidate[];

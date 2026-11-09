@@ -9,13 +9,13 @@ Scored against `rabbithole_project_overview.md`. Update when capabilities land.
 | WEAVE graph | 8 | 62 | path highlight, component clustering, hubs/bridges/isolated, recordedAt snapshots, `/graph/diff` temporal difference + relabel list |
 | TRIBUNAL | 8 | 62 | verified live: parallel lanes, adjudicator contradictions recorded on ledger, numeric-conflict rule |
 | ECHO cross-memory | 8 | 72 | global search API + UI; derived cross-investigation echoes (shared bytes / names / propositions) with status disagreement, dossier section, `compare` command |
-| FRONTIER monitoring | 8 | 34 | watches, schedule, change detection, missing-source fetch, cross-investigation echoes in briefings |
-| Command center views | 14 | 54 | +ledger cap control, honest model health |
+| FRONTIER monitoring | 8 | 58 | watches, per-investigation schedule, change detection, missing-source fetch, echoes in briefings, execution contract on the ledger (auto/ask fetch+burrow, authorized hosts, turns/pass), research-opportunity ranking with novelty penalty, pending decisions |
+| Command center views | 14 | 60 | +ledger cap control, honest model health, graph analytics/diff, echoes, contract + opportunities + pending decisions in Agents monitor, `changed`/`compare` commands |
 | Agent fabric | 10 | 58 | model probe, JSON dialect parser, per-lane budgets, raw-output audit on parse failure |
 | Provenance / ledger | 12 | 87 | +budget_raised event, contradiction author, derived numeric conflicts, claim locators derived from anchors |
 | Semantic / hybrid search | 10 | 40 | token-AND exact mode, any-token semantic mode |
 
-**Weighted total:** ~**49.6 → 62%** (gate **85%**).
+**Weighted total:** ~**49.6 → 65%** (gate **85%**).
 
 **Rule:** no “done” below **85%** weighted total. Update this table when slices land.
 

@@ -18,6 +18,7 @@ export type FrontierResult = {
   fetched: { url: string; artifactId: string; claims: number }[];
   changed: { url: string; oldArtifactId: string; newArtifactId: string }[];
   skipped: { subjectId: string; reason: string }[];
+  pending: { subjectId: string; kind: string; label: string; reason: string }[];
   briefingId: string | null;
   dossier: Dossier;
 };
@@ -238,6 +239,20 @@ export const api = {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ intervalHours }),
+    });
+    if (!response.ok) return fail(response);
+    const body = (await response.json()) as { dossier: Dossier };
+    return body.dossier;
+  },
+
+  async setFrontierPolicy(
+    id: string,
+    input: { autoFetch?: boolean; autoBurrow?: boolean; allowedHosts?: string[]; maxTurnsPerPass?: number },
+  ): Promise<Dossier> {
+    const response = await fetch(`/api/investigations/${id}/frontier/policy`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
     });
     if (!response.ok) return fail(response);
     const body = (await response.json()) as { dossier: Dossier };

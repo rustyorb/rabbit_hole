@@ -1,6 +1,7 @@
 import { classifyClaim, normalizeProposition } from "./epistemic.js";
 import { analyzeGraph } from "./graph.js";
 import { assessCitations } from "./lineage.js";
+import { DEFAULT_FRONTIER_POLICY } from "./types.js";
 import type {
   Artifact,
   AsOf,
@@ -12,7 +13,9 @@ import type {
   GraphNode,
   AgentCampaign,
   Briefing,
+  FrontierPolicy,
   FrontierSchedule,
+  Opportunity,
   GlobalSearchHit,
   Hypothesis,
   IdentityCandidate,
@@ -38,7 +41,8 @@ type Fold = {
   operations: Operation[];
   hypotheses: Hypothesis[];
   watches: WatchTarget[];
-  frontierSchedule: FrontierSchedule | null;
+  frontierSchedules: Map<string, FrontierSchedule>;
+  policies: Map<string, FrontierPolicy>;
   briefings: Briefing[];
   campaigns: AgentCampaign[];
   contradictions: { id: string; investigationId: string; claimId: string; otherClaimId: string }[];
@@ -63,7 +67,8 @@ export function project(events: StoredEvent[], asOf?: AsOf): Fold {
     operations: [],
     hypotheses: [],
     watches: [],
-    frontierSchedule: null,
+    frontierSchedules: new Map(),
+    policies: new Map(),
     briefings: [],
     campaigns: [],
     contradictions: [],
@@ -179,6 +184,16 @@ export function dossierFrom(events: StoredEvent[], investigationId: string, asOf
     .filter((rel) => rel.kind === "cites")
     .map((rel) => ({ fromId: rel.fromId, toId: rel.toId }));
 
+  const watches = fold.watches.filter((item) => item.investigationId === investigationId);
+  const openQuestions = questions(claims, identityCandidates, artifacts);
+  const echoes = echoesFor(fold, investigationId, { artifacts, entities, claims });
+  const agentCampaigns = fold.campaigns.filter((item) => item.investigationId === investigationId);
+  const frontierPolicy: FrontierPolicy = fold.policies.get(investigationId) ?? {
+    investigationId,
+    ...DEFAULT_FRONTIER_POLICY,
+    recordedAt: investigation.openedAt,
+  };
+
   return {
     investigation,
     artifacts,
@@ -187,21 +202,166 @@ export function dossierFrom(events: StoredEvent[], investigationId: string, asOf
     relationships,
     operations,
     hypotheses: fold.hypotheses.filter((item) => item.investigationId === investigationId),
-    watches: fold.watches.filter((item) => item.investigationId === investigationId),
-    frontierSchedule: fold.frontierSchedule?.investigationId === investigationId ? fold.frontierSchedule : null,
+    watches,
+    frontierSchedule: fold.frontierSchedules.get(investigationId) ?? null,
+    frontierPolicy,
+    opportunities: rankOpportunities({ artifacts, claims, watches, openQuestions, echoes, agentCampaigns, frontierPolicy }),
     briefings: fold.briefings.filter((item) => item.investigationId === investigationId),
-    agentCampaigns: fold.campaigns.filter((item) => item.investigationId === investigationId),
+    agentCampaigns,
     identityCandidates,
     identityMerges: activeMerges.map((merge) => ({ id: merge.id, label: merge.label, entityIds: merge.entityIds })),
-    openQuestions: questions(claims, identityCandidates, artifacts),
+    openQuestions,
     citation: assessCitations(
       artifacts.map((artifact) => artifact.id),
       cites,
     ),
-    echoes: echoesFor(fold, investigationId, { artifacts, entities, claims }),
+    echoes,
     graph: { nodes, edges, analytics: analyzeGraph(nodes, edges) },
     eventCount: events.length,
   };
+}
+
+const OPPORTUNITY_COOLDOWN_MS = 6 * 3_600_000;
+
+/**
+ * Research opportunity ranking. Score = expected information gain of the kind of
+ * work, minus a novelty penalty when the subject was campaigned recently, plus a
+ * small staleness bonus. The policy decides whether each item runs unasked.
+ */
+export function rankOpportunities(
+  input: {
+    artifacts: Artifact[];
+    claims: Claim[];
+    watches: WatchTarget[];
+    openQuestions: OpenQuestion[];
+    echoes: Echo[];
+    agentCampaigns: AgentCampaign[];
+    frontierPolicy: FrontierPolicy;
+  },
+  now = Date.now(),
+): Opportunity[] {
+  const policy = input.frontierPolicy;
+  const lastCampaign = new Map<string, number>();
+  for (const campaign of input.agentCampaigns) {
+    const at = Date.parse(campaign.recordedAt);
+    lastCampaign.set(campaign.subjectId, Math.max(lastCampaign.get(campaign.subjectId) ?? 0, at));
+  }
+  const hostAllowed = (url: string) => {
+    if (policy.allowedHosts.length === 0) return true;
+    try {
+      const host = new URL(url).hostname.toLowerCase();
+      return policy.allowedHosts.some((allowed) => host === allowed.toLowerCase() || host.endsWith(`.${allowed.toLowerCase()}`));
+    } catch {
+      return false;
+    }
+  };
+  const items: Opportunity[] = [];
+  const add = (item: Omit<Opportunity, "score" | "reasons" | "automatic"> & { base: number; reasons: string[] }) => {
+    const reasons = [...item.reasons];
+    let score = item.base;
+    const last = lastCampaign.get(item.target ?? item.subjectId);
+    if (last !== undefined && now - last < OPPORTUNITY_COOLDOWN_MS) {
+      score -= 40;
+      reasons.push("campaigned in the last 6h");
+    } else if (last !== undefined) {
+      const stale = Math.min(20, Math.floor((now - last) / 86_400_000));
+      if (stale > 0) {
+        score += stale;
+        reasons.push(`${stale} day${stale === 1 ? "" : "s"} since the last campaign`);
+      }
+    } else {
+      score += 5;
+      reasons.push("never campaigned");
+    }
+    const isFetch = item.kind === "change_check" || item.kind === "missing_source";
+    let automatic = isFetch ? policy.autoFetch : policy.autoBurrow;
+    if (isFetch && item.target && !hostAllowed(item.target)) {
+      automatic = false;
+      reasons.push("host not in the authorized list");
+    }
+    if (!automatic && !reasons.some((reason) => reason.startsWith("host"))) reasons.push(isFetch ? "fetching requires approval" : "burrowing requires approval");
+    items.push({ kind: item.kind, subjectId: item.subjectId, target: item.target, label: item.label, objective: item.objective, score, reasons, automatic });
+  };
+
+  for (const watch of input.watches) {
+    const artifact = input.artifacts.find((item) => item.id === watch.subjectId);
+    if (artifact?.sourceUrl) {
+      const dependent = input.claims.filter((claim) => claim.artifactId === artifact.id).length;
+      add({
+        kind: "change_check",
+        subjectId: artifact.id,
+        target: artifact.sourceUrl,
+        label: artifact.title,
+        objective: `Re-fetch ${artifact.sourceUrl} and compare with the held snapshot.`,
+        base: 60 + Math.min(15, dependent * 3),
+        reasons: [`watched source; ${dependent} claim${dependent === 1 ? "" : "s"} depend on it`],
+      });
+    } else if (!artifact) {
+      add({
+        kind: "watch",
+        subjectId: watch.subjectId,
+        target: null,
+        label: watch.label,
+        objective: `Watched subject: ${watch.label}. Look for anything new in the ledger that bears on it.`,
+        base: 40,
+        reasons: ["watched subject"],
+      });
+    }
+  }
+  for (const question of input.openQuestions) {
+    if (question.kind === "missing_source" && question.target) {
+      add({
+        kind: "missing_source",
+        subjectId: question.subjectId,
+        target: question.target,
+        label: question.target,
+        objective: `Fetch and preserve ${question.target}; it is cited but not held.`,
+        base: 80,
+        reasons: ["one fetch closes the question"],
+      });
+    } else if (question.kind === "conflict") {
+      add({
+        kind: "conflict",
+        subjectId: question.subjectId,
+        target: null,
+        label: question.text,
+        objective: `Two anchored claims disagree: ${question.text} Find a third independent artifact or the earlier primary document. ${question.resolution}`,
+        base: 70,
+        reasons: ["anchored claims disagree; a third source settles it"],
+      });
+    } else if (question.kind !== "missing_source") {
+      add({
+        kind: "question",
+        subjectId: question.subjectId,
+        target: null,
+        label: question.text,
+        objective: `Open question (${question.kind}): ${question.text} ${question.resolution}`,
+        base: question.kind === "identity" ? 30 : question.kind === "hypothetical" ? 20 : 35,
+        reasons: [`${question.kind} question`],
+      });
+    }
+  }
+  for (const echo of input.echoes) {
+    if (!echo.disagreement) continue;
+    add({
+      kind: "echo_disagreement",
+      subjectId: echo.subjectId,
+      target: null,
+      label: echo.label,
+      objective: `"${echo.label}" is ${echo.disagreement.here} here but ${echo.disagreement.there} in ${echo.otherInvestigationTitle}. Compare the evidence behind both and look for what one investigation holds that the other does not.`,
+      base: 55,
+      reasons: [`labeled ${echo.disagreement.there.replace(/_/g, " ")} in ${echo.otherInvestigationTitle}`],
+    });
+  }
+  const seen = new Set<string>();
+  return items
+    .sort((a, b) => b.score - a.score)
+    .filter((item) => {
+      const key = `${item.kind}|${item.target ?? item.subjectId}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
 }
 
 const ECHO_LIMIT = 120;
@@ -549,12 +709,26 @@ function apply(fold: Fold, event: StoredEvent): void {
       return;
     }
     case "investigation.frontier_scheduled": {
-      fold.frontierSchedule = {
-        investigationId: stringField(payload, "investigationId"),
+      const investigationId = stringField(payload, "investigationId");
+      fold.frontierSchedules.set(investigationId, {
+        investigationId,
         intervalHours: numberField(payload, "intervalHours") || 24,
         nextDueAt: stringField(payload, "nextDueAt"),
         recordedAt: event.recordedAt,
-      };
+      });
+      return;
+    }
+    case "investigation.policy_set": {
+      const investigationId = stringField(payload, "investigationId");
+      const hosts = Array.isArray(payload["allowedHosts"]) ? (payload["allowedHosts"] as unknown[]) : [];
+      fold.policies.set(investigationId, {
+        investigationId,
+        autoFetch: payload["autoFetch"] !== false,
+        autoBurrow: payload["autoBurrow"] !== false,
+        allowedHosts: hosts.filter((host): host is string => typeof host === "string" && host.length > 0),
+        maxTurnsPerPass: numberField(payload, "maxTurnsPerPass") || DEFAULT_FRONTIER_POLICY.maxTurnsPerPass,
+        recordedAt: event.recordedAt,
+      });
       return;
     }
     case "identity.split": {

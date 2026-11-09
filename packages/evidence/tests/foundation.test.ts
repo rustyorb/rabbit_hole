@@ -202,6 +202,41 @@ describe("foundation provenance", () => {
     expect(hits.some((hit) => hit.investigationTitle === "Alpha")).toBe(true);
   });
 
+  test("policy is an appended contract and opportunities are ranked and gated by it", () => {
+    const store = tempStore();
+    const investigation = store.openInvestigation("Policy");
+    const defaults = store.readInvestigation(investigation.id)!.frontierPolicy;
+    expect(defaults).toMatchObject({ autoFetch: true, autoBurrow: true, allowedHosts: [], maxTurnsPerPass: 12 });
+    drop(store, investigation.id, "Memo", "Harbor Station logged the relay on 12 March 1978.");
+    drop(store, investigation.id, "Log", "Harbor Station logged the relay on 12 March 1979.");
+    const before = store.readInvestigation(investigation.id)!;
+    const conflict = before.opportunities.find((item) => item.kind === "conflict");
+    expect(conflict?.automatic).toBe(true);
+    expect(conflict?.reasons).toContain("never campaigned");
+    const identity = before.opportunities.find((item) => item.kind === "question");
+    expect(identity && conflict && conflict.score > identity.score).toBe(true);
+
+    store.setFrontierPolicy({ investigationId: investigation.id, autoBurrow: false, allowedHosts: ["example.org"], maxTurnsPerPass: 4 });
+    const after = store.readInvestigation(investigation.id)!;
+    expect(after.frontierPolicy).toMatchObject({ autoFetch: true, autoBurrow: false, allowedHosts: ["example.org"], maxTurnsPerPass: 4 });
+    expect(after.opportunities.find((item) => item.kind === "conflict")?.automatic).toBe(false);
+    expect(after.opportunities.find((item) => item.kind === "conflict")?.reasons).toContain("burrowing requires approval");
+    expect(store.listEvents().filter((event) => event.type === "investigation.policy_set")).toHaveLength(1);
+    // Only the changed field moves; the rest carries over from the previous contract.
+    store.setFrontierPolicy({ investigationId: investigation.id, autoBurrow: true });
+    expect(store.readInvestigation(investigation.id)!.frontierPolicy).toMatchObject({ autoBurrow: true, allowedHosts: ["example.org"], maxTurnsPerPass: 4 });
+  });
+
+  test("each investigation keeps its own frontier schedule", () => {
+    const store = tempStore();
+    const a = store.openInvestigation("A");
+    const b = store.openInvestigation("B");
+    store.scheduleFrontier({ investigationId: a.id, intervalHours: 6 });
+    store.scheduleFrontier({ investigationId: b.id, intervalHours: 48 });
+    expect(store.readInvestigation(a.id)!.frontierSchedule?.intervalHours).toBe(6);
+    expect(store.readInvestigation(b.id)!.frontierSchedule?.intervalHours).toBe(48);
+  });
+
   test("echoes surface shared entities, bytes, and propositions across investigations, with status disagreement", () => {
     const store = tempStore();
     const a = store.openInvestigation("Alpha");

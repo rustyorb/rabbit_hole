@@ -189,6 +189,15 @@ mark { background: var(--mark); color: var(--text); padding: 0 2px; }
 .badge.contested, .badge.contradicted, .badge.conflict { color: var(--red); }
 .badge.missing_source { color: var(--amber); }
 .badge.echo { color: #6bdcff; }
+.badge.auto { color: var(--green); }
+.badge.pending { color: var(--amber); }
+.policy { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 20px; max-width: 640px; }
+.policy label { display: flex; gap: 8px; align-items: center; font-size: 13px; }
+.policy input[type="text"], .policy input[type="number"] { flex: 1; background: var(--panel); color: var(--text); border: 1px solid var(--line); padding: 4px 8px; font: inherit; }
+.opportunities { padding-left: 18px; display: flex; flex-direction: column; gap: 10px; }
+.opportunities li > div:first-child { display: flex; gap: 10px; align-items: baseline; }
+.opportunities li.pending { border-left: 2px solid var(--amber); padding-left: 10px; }
+.opportunities .score { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-left: auto; }
 .small { font-size: 12px; margin: 2px 0 0 0; }
 button.link { background: none; border: none; padding: 0; color: var(--blue); text-align: left; cursor: pointer; font: inherit; text-decoration: underline dotted; }
 .briefings { display: flex; flex-direction: column; gap: 12px; padding-left: 18px; }

@@ -868,6 +868,50 @@ export class EvidenceStore {
     return { scheduleId, nextDueAt };
   }
 
+  /** Records the execution contract for autonomous work. The previous policy stays in the log. */
+  setFrontierPolicy(input: {
+    investigationId: string;
+    autoFetch?: boolean | undefined;
+    autoBurrow?: boolean | undefined;
+    allowedHosts?: string[] | undefined;
+    maxTurnsPerPass?: number | undefined;
+  }): { policyId: string } {
+    this.requireInvestigation(input.investigationId);
+    const current = this.readInvestigation(input.investigationId)!.frontierPolicy;
+    const next = {
+      autoFetch: input.autoFetch ?? current.autoFetch,
+      autoBurrow: input.autoBurrow ?? current.autoBurrow,
+      allowedHosts: (input.allowedHosts ?? current.allowedHosts).map((host) => host.trim().toLowerCase()).filter(Boolean),
+      maxTurnsPerPass: Math.max(1, Math.min(200, Math.floor(input.maxTurnsPerPass ?? current.maxTurnsPerPass))),
+    };
+    const policyId = this.id();
+    const operationId = this.id();
+    const recordedAt = this.now();
+    this.tx(() => {
+      this.appendOperation(
+        operationId,
+        input.investigationId,
+        "frontier.policy",
+        "completed",
+        `Policy: fetch ${next.autoFetch ? "auto" : "ask"}, burrow ${next.autoBurrow ? "auto" : "ask"}, hosts ${next.allowedHosts.length ? next.allowedHosts.join(",") : "any"}, ${next.maxTurnsPerPass} turns/pass`,
+        null,
+        recordedAt,
+      );
+      this.append({
+        id: policyId,
+        streamId: input.investigationId,
+        type: "investigation.policy_set",
+        payload: { investigationId: input.investigationId, ...next },
+        validFrom: null,
+        validTo: null,
+        recordedAt,
+        causedBy: operationId,
+        supersedes: null,
+      });
+    });
+    return { policyId };
+  }
+
   addWatch(input: { investigationId: string; subjectId: string; label?: string | undefined }): { watchId: string } {
     this.requireInvestigation(input.investigationId);
     const dossier = this.readInvestigation(input.investigationId);

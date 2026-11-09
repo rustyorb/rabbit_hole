@@ -1,4 +1,4 @@
-import type { EvidenceStore, OpenQuestion } from "@rabbit-hole/evidence";
+import type { EvidenceStore, Opportunity } from "@rabbit-hole/evidence";
 import type { LanguageModel } from "./model.js";
 import { investigate } from "./burrow.js";
 import type { AgentTrace } from "./run.js";
@@ -11,6 +11,8 @@ export type FrontierRun = {
   fetched: { url: string; artifactId: string; claims: number }[];
   changed: { url: string; oldArtifactId: string; newArtifactId: string }[];
   skipped: { subjectId: string; reason: string }[];
+  /** Work the policy did not authorize; it waits for a person. */
+  pending: { subjectId: string; kind: string; label: string; reason: string }[];
   briefingId: string | null;
 };
 
@@ -45,16 +47,29 @@ export async function revisitOpenQuestions(input: {
     dossier.agentCampaigns.filter((campaign) => now - Date.parse(campaign.recordedAt) < cooldownMs).map((campaign) => campaign.subjectId),
   );
 
-  const run: FrontierRun = { traces: [], targets: [], fetched: [], changed: [], skipped: [], briefingId: null };
+  const run: FrontierRun = { traces: [], targets: [], fetched: [], changed: [], skipped: [], pending: [], briefingId: null };
   const lines: { text: string; subjectId: string | null }[] = [];
   const actions: string[] = [];
+  const policy = dossier.frontierPolicy;
+  const opportunities = dossier.opportunities;
+  const pending = opportunities.filter((item) => !item.automatic);
+  for (const item of pending) {
+    run.pending.push({ subjectId: item.subjectId, kind: item.kind, label: item.label, reason: item.reasons[item.reasons.length - 1] ?? "requires approval" });
+  }
+  if (pending.length > 0) {
+    lines.push({
+      text: `${pending.length} opportunit${pending.length === 1 ? "y waits" : "ies wait"} for approval under the current policy (fetch ${policy.autoFetch ? "auto" : "ask"}, burrow ${policy.autoBurrow ? "auto" : "ask"}${policy.allowedHosts.length ? `, hosts ${policy.allowedHosts.join(", ")}` : ""}).`,
+      subjectId: null,
+    });
+    actions.push(`Approve or launch by hand: ${pending.slice(0, 3).map((item) => item.label.slice(0, 60)).join(" · ")}.`);
+  }
 
   // 1. Change detection on watched URL artifacts.
-  const watchedArtifacts = dossier.watches
-    .map((watch) => dossier.artifacts.find((artifact) => artifact.id === watch.subjectId))
-    .filter((artifact): artifact is NonNullable<typeof artifact> => Boolean(artifact?.sourceUrl));
-  for (const artifact of watchedArtifacts) {
-    const url = artifact.sourceUrl!;
+  const changeChecks = opportunities.filter((item) => item.kind === "change_check" && item.automatic);
+  for (const item of changeChecks) {
+    const artifact = dossier.artifacts.find((candidate) => candidate.id === item.subjectId);
+    if (!artifact?.sourceUrl) continue;
+    const url = artifact.sourceUrl;
     const result = await preserveUrl(input.store, input.investigationId, url, actor, input.toolOptions);
     if ("error" in result) {
       lines.push({ text: `${url} could not be re-fetched: ${result.error}`, subjectId: artifact.id });
@@ -75,24 +90,24 @@ export async function revisitOpenQuestions(input: {
   }
 
   // 2. Missing sources: fetch and preserve. One fetch closes the question.
-  const missing = dossier.openQuestions.filter((question): question is OpenQuestion & { target: string } => question.kind === "missing_source" && Boolean(question.target));
-  for (const question of missing.slice(0, limit)) {
-    if (recent.has(question.target)) {
-      run.skipped.push({ subjectId: question.target, reason: "fetched recently" });
+  const missing = opportunities.filter((item): item is Opportunity & { target: string } => item.kind === "missing_source" && item.automatic && Boolean(item.target));
+  for (const item of missing.slice(0, limit)) {
+    if (recent.has(item.target)) {
+      run.skipped.push({ subjectId: item.target, reason: "fetched recently" });
       continue;
     }
-    run.targets.push(question.target);
-    const result = await preserveUrl(input.store, input.investigationId, question.target, actor, input.toolOptions);
+    run.targets.push(item.target);
+    const result = await preserveUrl(input.store, input.investigationId, item.target, actor, input.toolOptions);
     if ("error" in result) {
-      lines.push({ text: `Cited source ${question.target} could not be fetched: ${result.error}`, subjectId: question.subjectId });
+      lines.push({ text: `Cited source ${item.target} could not be fetched: ${result.error}`, subjectId: item.subjectId });
       continue;
     }
-    run.fetched.push({ url: question.target, artifactId: result.artifactId, claims: result.claimIds.length });
+    run.fetched.push({ url: item.target, artifactId: result.artifactId, claims: result.claimIds.length });
     lines.push({
-      text: `Fetched cited source ${question.target}: ${result.claimIds.length} claim${result.claimIds.length === 1 ? "" : "s"} extracted and anchored.`,
+      text: `Fetched cited source ${item.target}: ${result.claimIds.length} claim${result.claimIds.length === 1 ? "" : "s"} extracted and anchored.`,
       subjectId: result.artifactId,
     });
-    if (result.claimIds.length > 0) actions.push(`Read the new claims from ${question.target} against the claim that cited it.`);
+    if (result.claimIds.length > 0) actions.push(`Read the new claims from ${item.target} against the claim that cited it.`);
   }
 
   // Cross-investigation discovery: report echoes, and name any claim the other investigation labels differently.
@@ -112,26 +127,12 @@ export async function revisitOpenQuestions(input: {
     actions.push(`Compare the evidence behind "${echo.label}" in ${echo.otherInvestigationTitle} with the evidence held here.`);
   }
 
-  // 3 & 4. Conflicts, then watched subjects and remaining questions — each a shallow burrow.
-  const ranked: { subjectId: string; objective: string }[] = [];
-  for (const question of dossier.openQuestions) {
-    if (question.kind === "conflict") {
-      ranked.push({
-        subjectId: question.subjectId,
-        objective: `Two anchored claims disagree: ${question.text} Find a third independent artifact or the earlier primary document. ${question.resolution}`,
-      });
-    }
-  }
-  for (const watch of dossier.watches) {
-    if (dossier.artifacts.some((artifact) => artifact.id === watch.subjectId)) continue;
-    ranked.push({ subjectId: watch.subjectId, objective: `Watched subject: ${watch.label}. Look for anything new in the ledger that bears on it.` });
-  }
-  for (const question of dossier.openQuestions) {
-    if (question.kind === "conflict" || question.kind === "missing_source") continue;
-    ranked.push({ subjectId: question.subjectId, objective: `Open question (${question.kind}): ${question.text} ${question.resolution}` });
-  }
+  // 3 & 4. Burrows, in ranked order: conflicts, echo disagreements, watched subjects, remaining questions.
+  const ranked = opportunities.filter(
+    (item) => item.automatic && item.kind !== "change_check" && item.kind !== "missing_source",
+  );
 
-  const budgetTurns = input.maxTurns ?? 12;
+  const budgetTurns = Math.min(input.maxTurns ?? policy.maxTurnsPerPass, policy.maxTurnsPerPass);
   let spentTurns = 0;
   const seen = new Set<string>();
   for (const item of ranked) {
