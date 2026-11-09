@@ -255,8 +255,14 @@ function apply(fold: Fold, event: StoredEvent): void {
         id: event.streamId,
         title: stringField(payload, "title") || "Untitled investigation",
         openedAt: event.recordedAt,
-        toolCallLimit: numberField(payload, "toolCallLimit") || 50,
+        toolCallLimit: numberField(payload, "toolCallLimit") || 200,
       });
+      return;
+    }
+    case "investigation.budget_raised": {
+      const current = fold.investigations.get(event.streamId);
+      const limit = numberField(payload, "toolCallLimit");
+      if (current && limit > 0) current.toolCallLimit = limit;
       return;
     }
     case "investigation.retitled": {

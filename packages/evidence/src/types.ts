@@ -1,6 +1,7 @@
 export type EventType =
   | "investigation.opened"
   | "investigation.retitled"
+  | "investigation.budget_raised"
   | "artifact.preserved"
   | "entity.noted"
   | "claim.asserted"

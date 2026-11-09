@@ -121,6 +121,21 @@ describe("foundation provenance", () => {
     expect(store.readInvestigation(investigation.id)?.artifacts).toHaveLength(1);
   });
 
+  test("raising the budget is an appended event and unblocks the ledger", () => {
+    const store = tempStore();
+    const investigation = store.openInvestigation("Budget", 1);
+    drop(store, investigation.id, "Memo", "Northline Instruments shipped the Kite-4 relay to Harbor Station.");
+    expect(() => drop(store, investigation.id, "Log", "Harbor Station logged the relay.")).toThrow(/1\/1/);
+    expect(() => store.raiseBudget(investigation.id, 1)).toThrow(/only be raised/);
+    const raised = store.raiseBudget(investigation.id, 5);
+    expect(raised.toolCallLimit).toBe(5);
+    drop(store, investigation.id, "Log", "Harbor Station logged the relay.");
+    const dossier = store.readInvestigation(investigation.id);
+    expect(dossier?.artifacts).toHaveLength(2);
+    expect(dossier?.investigation.toolCallLimit).toBe(5);
+    expect(store.listEvents().some((event) => event.type === "investigation.budget_raised" && event.payload["previous"] === 1)).toBe(true);
+  });
+
   test("cross-investigation search returns hits from multiple dossiers", () => {
     const store = tempStore();
     const a = store.openInvestigation("Alpha");

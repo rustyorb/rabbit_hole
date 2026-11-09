@@ -62,6 +62,8 @@ export type StoreOptions = {
   id?: () => string;
 };
 
+export const DEFAULT_TOOL_CALL_LIMIT = 200;
+
 export class EvidenceStore {
   private constructor(
     private readonly db: DatabaseSync,
@@ -91,11 +93,11 @@ export class EvidenceStore {
     return this.load(asOf);
   }
 
-  openInvestigation(title: string, toolCallLimit = 50): Investigation {
+  openInvestigation(title: string, toolCallLimit = DEFAULT_TOOL_CALL_LIMIT): Investigation {
     const id = this.id();
     const recordedAt = this.now();
     const clean = title.trim() || "Untitled investigation";
-    const limit = Number.isFinite(toolCallLimit) && toolCallLimit > 0 ? Math.floor(toolCallLimit) : 50;
+    const limit = Number.isFinite(toolCallLimit) && toolCallLimit > 0 ? Math.floor(toolCallLimit) : DEFAULT_TOOL_CALL_LIMIT;
     this.tx(() => {
       this.append({
         id,
@@ -110,6 +112,33 @@ export class EvidenceStore {
       });
     });
     return { id, title: clean, openedAt: recordedAt, toolCallLimit: limit };
+  }
+
+  /** An explicit analyst decision, kept in the log. The cap can only go up; the old cap stays visible. */
+  raiseBudget(investigationId: string, toolCallLimit: number): Investigation {
+    this.requireInvestigation(investigationId);
+    const current = this.listInvestigations().find((item) => item.id === investigationId);
+    const limit = Math.floor(toolCallLimit);
+    if (!Number.isFinite(limit) || limit <= 0) throw new StoreError("bad_request", "Budget must be a positive number.");
+    if (current && limit <= current.toolCallLimit) {
+      throw new StoreError("bad_request", `Budget is already ${current.toolCallLimit}; it can only be raised.`);
+    }
+    this.tx(() => {
+      this.append({
+        id: this.id(),
+        streamId: investigationId,
+        type: "investigation.budget_raised",
+        payload: { toolCallLimit: limit, previous: current?.toolCallLimit ?? null },
+        validFrom: null,
+        validTo: null,
+        recordedAt: this.now(),
+        causedBy: null,
+        supersedes: null,
+      });
+    });
+    const found = this.listInvestigations().find((item) => item.id === investigationId);
+    if (!found) throw new StoreError("not_found", "Investigation not found.");
+    return found;
   }
 
   retitle(investigationId: string, title: string): Investigation {
@@ -140,8 +169,13 @@ export class EvidenceStore {
     for (const event of events) {
       if (event.type === "investigation.opened") {
         const title = typeof event.payload["title"] === "string" ? event.payload["title"] : "Untitled investigation";
-        const toolCallLimit = typeof event.payload["toolCallLimit"] === "number" ? event.payload["toolCallLimit"] : 50;
+        const toolCallLimit = typeof event.payload["toolCallLimit"] === "number" ? event.payload["toolCallLimit"] : DEFAULT_TOOL_CALL_LIMIT;
         map.set(event.streamId, { id: event.streamId, title, openedAt: event.recordedAt, toolCallLimit });
+      }
+      if (event.type === "investigation.budget_raised") {
+        const current = map.get(event.streamId);
+        const toolCallLimit = event.payload["toolCallLimit"];
+        if (current && typeof toolCallLimit === "number") current.toolCallLimit = toolCallLimit;
       }
       if (event.type === "investigation.retitled") {
         const current = map.get(event.streamId);
@@ -835,11 +869,13 @@ export class EvidenceStore {
 
   private assertBudget(investigationId: string): void {
     const investigation = this.listInvestigations().find((item) => item.id === investigationId);
-    const limit = investigation?.toolCallLimit ?? 50;
+    const limit = investigation?.toolCallLimit ?? DEFAULT_TOOL_CALL_LIMIT;
     const used = this.load().filter(
       (event) => event.type === "operation.recorded" && event.payload["investigationId"] === investigationId,
     ).length;
-    if (used >= limit) throw new StoreError("bad_request", "Tool-call budget is exhausted.");
+    if (used >= limit) {
+      throw new StoreError("bad_request", `Tool-call budget is exhausted (${used}/${limit} operations). Raise the budget to continue.`);
+    }
   }
 
   private requireInvestigation(investigationId: string): void {

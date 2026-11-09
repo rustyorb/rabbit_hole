@@ -52,6 +52,16 @@ export const api = {
     return response.json() as Promise<Investigation>;
   },
 
+  async raiseBudget(id: string, toolCallLimit: number): Promise<Investigation> {
+    const response = await fetch(`/api/investigations/${id}/budget`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ toolCallLimit }),
+    });
+    if (!response.ok) return fail(response);
+    return response.json() as Promise<Investigation>;
+  },
+
   async dossier(id: string, asOf: AsOf): Promise<Dossier> {
     const response = await fetch(`/api/investigations/${id}${query(asOf)}`);
     if (!response.ok) return fail(response);

@@ -56,6 +56,13 @@ export function createApp(store: EvidenceStore, options?: { model?: LanguageMode
     return c.json(store.retitle(c.req.param("id"), title));
   });
 
+  app.post("/api/investigations/:id/budget", async (c) => {
+    const body = await readJson(c.req.raw);
+    const limit = numberBody(body, "toolCallLimit");
+    if (limit === undefined || limit === null) return c.json({ error: "bad_request", message: "toolCallLimit is required." }, 400);
+    return c.json(store.raiseBudget(c.req.param("id"), limit));
+  });
+
   app.get("/api/investigations/:id", (c) => {
     const dossier = store.readInvestigation(c.req.param("id"), asOfFrom(c.req.query()));
     if (!dossier) return c.json({ error: "not_found", message: "Investigation not found." }, 404);

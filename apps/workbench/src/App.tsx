@@ -591,6 +591,13 @@ export function App() {
               setDossier(next);
               setStatus("Frontier revisit scheduled on the ledger.");
             }}
+            onRaiseBudget={(limit) => {
+              api
+                .raiseBudget(dossier.investigation.id, limit)
+                .then(() => openDossier(dossier.investigation.id))
+                .then(() => setStatus(`Ledger cap raised to ${limit} operations.`))
+                .catch((error: unknown) => setStatus(message(error)));
+            }}
           />
         ) : view === "search" ? (
           <SearchView
@@ -1310,6 +1317,7 @@ function AgentsView({
   onTribunal,
   onFrontier,
   onScheduleSaved,
+  onRaiseBudget,
 }: {
   dossier: Dossier;
   modelNote: string;
@@ -1317,10 +1325,14 @@ function AgentsView({
   onTribunal: (claimId: string) => void;
   onFrontier: () => void;
   onScheduleSaved: (dossier: Dossier) => void;
+  onRaiseBudget: (limit: number) => void;
 }) {
   const steps = dossier.operations.filter((operation) => operation.kind.startsWith("agent."));
   const toolSteps = steps.filter((operation) => operation.kind === "agent.tool");
   const usedBudget = dossier.operations.filter((operation) => operation.kind.startsWith("agent.")).length;
+  const ledgerUsed = dossier.operations.length;
+  const cap = dossier.investigation.toolCallLimit;
+  const nearCap = ledgerUsed >= cap * 0.8;
   return (
     <article className="dossier">
       <header>
@@ -1331,8 +1343,12 @@ function AgentsView({
       <section>
         <h2>Operations monitor</h2>
         <p className="muted">
-          Agent operations {usedBudget} / ledger cap {dossier.investigation.toolCallLimit} · tool calls logged {toolSteps.length}
+          Ledger operations {ledgerUsed} / cap {cap} · agent steps {usedBudget} · tool calls logged {toolSteps.length}
         </p>
+        {nearCap ? <p className="warn">The ledger cap is nearly spent. Agents stop writing when it is reached.</p> : null}
+        <button type="button" onClick={() => onRaiseBudget(cap * 2)}>
+          Raise cap to {cap * 2}
+        </button>
       </section>
       <section>
         <h2>Frontier</h2>
