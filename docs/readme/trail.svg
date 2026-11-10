@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 330" width="1200" height="330" role="img" aria-labelledby="t d">
+  <title id="t">How a fragment becomes a trail</title>
+  <desc id="d">Six steps along one line: a fragment comes in, its original bytes are kept, its text is anchored to pages and lines, claims, names and dates are drawn from it, they are connected and challenged, and watched sources that change come back in as new originals.</desc>
+  <style>
+    text { font-family: "Segoe UI", Helvetica, Arial, sans-serif; text-anchor: middle; }
+    .name { font-size: 17px; font-weight: 600; fill: #f8f5ef; }
+    .note { font-size: 13px; fill: #b6b2ac; }
+    .rail { stroke: #3a3a3a; stroke-width: 2; }
+    .ink { stroke: #F15A24; stroke-width: 3; stroke-linecap: round; stroke-dasharray: 1020; stroke-dashoffset: 1020; animation: ink 10s ease-in-out infinite; }
+    .dot { fill: #050505; stroke: #8c867c; stroke-width: 2.5; animation: 10s linear infinite; }
+    .d0 { animation-name: d0; } .d1 { animation-name: d1; } .d2 { animation-name: d2; }
+    .d3 { animation-name: d3; } .d4 { animation-name: d4; } .d5 { animation-name: d5; }
+    .back { fill: none; stroke: #8c867c; stroke-width: 1.5; stroke-dasharray: 5 6; opacity: 0; animation: back 10s linear infinite; }
+    .backnote { opacity: 0; animation: back 10s linear infinite; }
+    @keyframes ink { 0% { stroke-dashoffset: 1020; } 60%, 96% { stroke-dashoffset: 0; opacity: 1; } 100% { stroke-dashoffset: 0; opacity: 0; } }
+    @keyframes d0 { 0%, 1% { fill: #050505; stroke: #8c867c; } 3%, 96% { fill: #F15A24; stroke: #F15A24; } 100% { fill: #050505; stroke: #8c867c; } }
+    @keyframes d1 { 0%, 12% { fill: #050505; stroke: #8c867c; } 14%, 96% { fill: #F15A24; stroke: #F15A24; } 100% { fill: #050505; stroke: #8c867c; } }
+    @keyframes d2 { 0%, 24% { fill: #050505; stroke: #8c867c; } 26%, 96% { fill: #F15A24; stroke: #F15A24; } 100% { fill: #050505; stroke: #8c867c; } }
+    @keyframes d3 { 0%, 36% { fill: #050505; stroke: #8c867c; } 38%, 96% { fill: #F15A24; stroke: #F15A24; } 100% { fill: #050505; stroke: #8c867c; } }
+    @keyframes d4 { 0%, 48% { fill: #050505; stroke: #8c867c; } 50%, 96% { fill: #F15A24; stroke: #F15A24; } 100% { fill: #050505; stroke: #8c867c; } }
+    @keyframes d5 { 0%, 58% { fill: #050505; stroke: #8c867c; } 60%, 96% { fill: #F15A24; stroke: #F15A24; } 100% { fill: #050505; stroke: #8c867c; } }
+    @keyframes back { 0%, 62% { opacity: 0; } 72%, 96% { opacity: 1; } 100% { opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) {
+      .ink, .dot, .back, .backnote { animation: none; }
+      .ink { stroke-dashoffset: 0; }
+      .dot { fill: #F15A24; stroke: #F15A24; }
+      .back, .backnote { opacity: 1; }
+    }
+  </style>
+  <rect width="1200" height="330" rx="14" fill="#050505" stroke="#303030"/>
+  <path class="back" d="M1110 128 C1110 34 294 34 294 122"/>
+  <path class="backnote" d="M288 110 294 124 300 110" fill="none" stroke="#8c867c" stroke-width="1.5"/>
+  <text class="note backnote" x="702" y="46">a watched page that changes comes back in as a new original</text>
+  <line class="rail" x1="90" y1="140" x2="1110" y2="140"/>
+  <line class="ink" x1="90" y1="140" x2="1110" y2="140"/>
+  <circle class="dot d0" cx="90" cy="140" r="10"/>
+  <circle class="dot d1" cx="294" cy="140" r="10"/>
+  <circle class="dot d2" cx="498" cy="140" r="10"/>
+  <circle class="dot d3" cx="702" cy="140" r="10"/>
+  <circle class="dot d4" cx="906" cy="140" r="10"/>
+  <circle class="dot d5" cx="1110" cy="140" r="10"/>
+  <text class="name" x="90" y="196">A fragment</text>
+  <text class="note" x="90" y="222">a question, a link,</text>
+  <text class="note" x="90" y="242">a file, a folder</text>
+  <text class="name" x="294" y="196">The original, kept</text>
+  <text class="note" x="294" y="222">exact bytes under</text>
+  <text class="note" x="294" y="242">their SHA-256</text>
+  <text class="name" x="498" y="196">Text with anchors</text>
+  <text class="note" x="498" y="222">page, line and</text>
+  <text class="note" x="498" y="242">character offsets</text>
+  <text class="name" x="702" y="196">Claims, names, dates</text>
+  <text class="note" x="702" y="222">each one points back</text>
+  <text class="note" x="702" y="242">to its passage</text>
+  <text class="name" x="906" y="196">Connect and challenge</text>
+  <text class="note" x="906" y="222">graph, conflicts,</text>
+  <text class="note" x="906" y="242">rival explanations</text>
+  <text class="name" x="1110" y="196">Keep watching</text>
+  <text class="note" x="1110" y="222">notes, dossier,</text>
+  <text class="note" x="1110" y="242">source watches</text>
+  <text class="note" x="600" y="296">Nothing is overwritten on the way. Every step leaves a record you can open.</text>
+</svg>
