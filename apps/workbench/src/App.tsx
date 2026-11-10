@@ -1,5 +1,18 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
-import { api, type ActiveCampaign, type BurrowResult, type CompoundDropResult, type DiscoveryHit, type DiscoveryResult, type DropResult, type GoldenReport, type Health } from "./api";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import {
+  api,
+  type ActiveCampaign,
+  type AgentTrace,
+  type BurrowResult,
+  type CompoundDropResult,
+  type DiscoveryHit,
+  type DiscoveryResult,
+  type DropResult,
+  type FrontierResult,
+  type GoldenReport,
+  type Health,
+  type TribunalResult,
+} from "./api";
 
 /** Browsers expose the path inside a picked or dropped folder as webkitRelativePath; a lone file has none. */
 function relativePath(file: File): string {
@@ -14,6 +27,37 @@ import { formatKm } from "@rabbit-hole/ingest";
 import type { AsOf, Claim, Dossier, GlobalSearchHit, GraphDiff, IntakeReport, Investigation, SearchHit, Selection, ViewId } from "./types";
 
 const emptyAsOf: AsOf = { recordedAt: "", validTime: "" };
+
+/** True while the workbench is showing the ledger as it stood at an earlier moment or valid time. */
+function isFramed(frame: AsOf): boolean {
+  return Boolean(frame.recordedAt || frame.validTime);
+}
+
+function frameLabel(frame: AsOf): string {
+  return [frame.recordedAt ? `what was recorded by ${frame.recordedAt.replace("T", " ")}` : "", frame.validTime ? `what was valid on ${frame.validTime}` : ""]
+    .filter(Boolean)
+    .join(", ");
+}
+
+/**
+ * One campaign launched from this workbench: what it is working on while it runs, and what it
+ * measured when it finished. It is shown above whichever view is open, so the result arrives where
+ * the person is instead of at the bottom of the Agents view.
+ */
+type Run = {
+  kind: "burrow" | "tribunal" | "frontier";
+  investigationId: string;
+  investigationTitle: string;
+  subjectId: string | null;
+  label: string;
+  startedAt: number;
+  state: "running" | "done" | "failed";
+  summary: string;
+  facts: string[];
+  traces: AgentTrace[];
+};
+
+const RUN_NAMES: Record<Run["kind"], string> = { burrow: "Burrow", tribunal: "Tribunal", frontier: "Frontier pass" };
 
 export function App() {
   const [investigations, setInvestigations] = useState<Investigation[]>([]);
@@ -31,20 +75,134 @@ export function App() {
   const [draftUrl, setDraftUrl] = useState("");
   const [draftUrls, setDraftUrls] = useState("");
   const [dragging, setDragging] = useState(false);
+  const [run, setRun] = useState<Run | null>(null);
+  // Answers arrive after the person may have moved on. These hold what is on screen now, so a late
+  // reply is checked against the present investigation and frame, not the ones it was asked under.
+  const currentIdRef = useRef<string | null>(null);
+  const asOfRef = useRef<AsOf>(emptyAsOf);
+  currentIdRef.current = currentId;
+  asOfRef.current = asOf;
+  // Set in the same tick as the click, before any render, so a double click cannot pass twice.
+  const launchLock = useRef(false);
+  const busy = run?.state === "running";
+
+  function switchTo(id: string | null) {
+    currentIdRef.current = id;
+    setCurrentId(id);
+  }
 
   async function loadInvestigations(selectId?: string) {
     const list = await api.investigations();
     setInvestigations(list);
-    const next = selectId ?? currentId ?? list[0]?.id ?? null;
-    setCurrentId(next);
+    const next = selectId ?? currentIdRef.current ?? list[0]?.id ?? null;
+    switchTo(next);
     return next;
   }
 
-  async function openDossier(id: string, frame: AsOf = asOf) {
+  async function openDossier(id: string, frame: AsOf = asOfRef.current) {
     const next = await api.dossier(id, frame);
+    // A reply for an investigation or a frame the person has since left is not shown.
+    const now = asOfRef.current;
+    if (id !== currentIdRef.current || frame.recordedAt !== now.recordedAt || frame.validTime !== now.validTime) return next;
     setDossier(next);
     setInvestigations((current) => current.map((item) => (item.id === id ? next.investigation : item)));
     return next;
+  }
+
+  /**
+   * Takes the dossier an action answered with. Every action answers with the present ledger, so
+   * while a time-travel frame is set the frame is read again instead: the view stays where the
+   * person put it. Returns what to add to the status line when the view was held.
+   */
+  function acceptDossier(next: Dossier | null | undefined): string {
+    if (!next || next.investigation.id !== currentIdRef.current) return "";
+    const frame = asOfRef.current;
+    if (isFramed(frame)) {
+      openDossier(next.investigation.id, frame).catch((error: unknown) => setStatus(message(error)));
+      return ` The view is held at ${frameLabel(frame)}; press Now for the present.`;
+    }
+    setDossier(next);
+    setInvestigations((current) => current.map((item) => (item.id === next.investigation.id ? next.investigation : item)));
+    return "";
+  }
+
+  /**
+   * Starts one campaign. Only one runs from this workbench at a time: every launch control is
+   * disabled while it does, and a second call in the same tick is turned away here.
+   */
+  function launch<T extends { dossier: Dossier }>(
+    spec: { kind: Run["kind"]; subjectId: string | null; label: string },
+    start: (investigationId: string) => Promise<T>,
+    report: (result: T) => { summary: string; facts: string[]; traces: AgentTrace[] },
+  ) {
+    if (!dossier) return;
+    if (launchLock.current) {
+      setStatus("A campaign started from this workbench is still running. Wait for it, or terminate it, before starting another.");
+      return;
+    }
+    launchLock.current = true;
+    const investigationId = dossier.investigation.id;
+    const started: Run = {
+      ...spec,
+      investigationId,
+      investigationTitle: dossier.investigation.title,
+      startedAt: Date.now(),
+      state: "running",
+      summary: "",
+      facts: [],
+      traces: [],
+    };
+    setRun(started);
+    setStatus(`${RUN_NAMES[spec.kind]} is running. Its steps are written to the ledger as they happen.`);
+    start(investigationId)
+      .then((result) => {
+        const done = report(result);
+        setRun({ ...started, state: "done", ...done });
+        setStatus(`${done.summary}${acceptDossier(result.dossier)}`);
+      })
+      .catch((error: unknown) => {
+        setRun({ ...started, state: "failed", summary: message(error) });
+        setStatus(message(error));
+        // Steps written before the failure are on the ledger; show them.
+        if (investigationId === currentIdRef.current) openDossier(investigationId).catch(() => undefined);
+      })
+      .finally(() => {
+        launchLock.current = false;
+      });
+  }
+
+  function launchBurrow(subjectId: string, label: string, objective?: string) {
+    launch(
+      { kind: "burrow", subjectId, label: objective ? `${clip(objective, 90)} (fork on ${clip(label, 50)})` : label },
+      (investigationId) => api.burrow(investigationId, subjectId, objective),
+      (result) => ({ summary: burrowSummary(result), facts: burrowFacts(result), traces: result.traces }),
+    );
+  }
+
+  function launchTribunal(claimId: string, label: string) {
+    launch(
+      { kind: "tribunal", subjectId: claimId, label },
+      (investigationId) => api.tribunal(investigationId, claimId),
+      (result) => ({ summary: tribunalStatus(result), facts: tribunalFacts(result), traces: result.traces }),
+    );
+  }
+
+  function launchFrontier() {
+    launch(
+      { kind: "frontier", subjectId: null, label: "watches, cited sources and open questions" },
+      (investigationId) => api.frontier(investigationId),
+      (result) => ({ summary: frontierSummary(result), facts: frontierFacts(result), traces: result.traces }),
+    );
+  }
+
+  /** What a subject id is called in the open dossier, for the run panel. */
+  function labelOf(subjectId: string): string {
+    return (
+      dossier?.claims.find((item) => item.id === subjectId)?.text ??
+      dossier?.entities.find((item) => item.id === subjectId)?.name ??
+      dossier?.artifacts.find((item) => item.id === subjectId)?.title ??
+      subjectId
+    );
   }
 
   useEffect(() => {
@@ -56,7 +214,7 @@ export function App() {
         const lanes = next.lanes.length > 0 ? `${new Set(next.lanes.map((lane) => lane.model)).size} model lane(s)` : `Model ${next.model}`;
         setStatus(
           !next.model
-            ? "No model configured. Set OPENROUTER_API_KEY, VENICE_API_KEY, LM Studio, Anthropic, OpenAI, or Ollama."
+            ? next.detail
             : next.reachable
               ? `${lanes} ready · contract ${next.contract}.`
               : `${lanes} configured but NOT all reachable: ${next.detail}`,
@@ -100,7 +258,10 @@ export function App() {
   async function createInvestigation(title: string) {
     const created = await api.create(title.trim() || "Untitled investigation");
     setInvestigations((current) => [created, ...current]);
-    setCurrentId(created.id);
+    // A new investigation does not exist at an earlier recorded moment, so it opens in the present.
+    asOfRef.current = emptyAsOf;
+    setAsOf(emptyAsOf);
+    switchTo(created.id);
     setSelection(null);
     setView("dossier");
     setStatus(`Opened “${created.title}”.`);
@@ -111,15 +272,17 @@ export function App() {
    * For a duplicate that is the artifact already held, not the newest one in the list.
    */
   function showDrop(dropped: DropResult, label: string) {
-    setDossier(dropped.dossier);
+    const held = acceptDossier(dropped.dossier);
     setView("inspector");
     setSelection(dropped.result.tombstoned ? null : { kind: "artifact", id: dropped.result.artifactId });
     setStatus(
-      dropped.result.tombstoned
-        ? `${label} is already on the ledger but tombstoned. Nothing was added.`
-        : dropped.result.duplicate
-          ? `${label} is already held; nothing new was recorded. Showing the held artifact.`
-          : `Preserved ${label}. ${dropped.result.claimIds.length} claims anchored.`,
+      `${
+        dropped.result.tombstoned
+          ? `${label} is already on the ledger but tombstoned. Nothing was added; restore it from the Dossier view.`
+          : dropped.result.duplicate
+            ? `${label} is already held; nothing new was recorded. Showing the held artifact.`
+            : `Preserved ${label}. ${dropped.result.claimIds.length} claims anchored.`
+      }${held}`,
     );
   }
 
@@ -135,11 +298,11 @@ export function App() {
     }
     const validFrom = asOf.validTime || null;
     const showCompound = (result: CompoundDropResult, label: string) => {
-      if (result.dossier) setDossier(result.dossier);
+      const held = acceptDossier(result.dossier);
       setSelection({ kind: "artifact", id: result.manifest.artifactId });
       setView("inspector");
       const claims = result.filed.reduce((sum, item) => sum + item.claims, 0);
-      setStatus(`Compound drop ${label}: ${result.filed.length} file(s) filed with ${claims} anchored claims, ${result.skipped.length} skipped. The manifest lists each.`);
+      setStatus(`Compound drop ${label}: ${result.filed.length} file(s) filed with ${claims} anchored claims, ${result.skipped.length} skipped. The manifest lists each.${held}`);
     };
     try {
       if (files.length === 1 && !files[0]!.path.includes("/")) {
@@ -151,14 +314,14 @@ export function App() {
       }
       if (files.every((entry) => !entry.path.includes("/"))) {
         const loose = await api.dropFiles(currentId, files.map((entry) => entry.file), validFrom);
-        if (loose.dossier) setDossier(loose.dossier);
+        const frame = acceptDossier(loose.dossier);
         setView("inspector");
         if (loose.files[0]) setSelection({ kind: "artifact", id: loose.files[0].artifactId });
         const held = loose.files.filter((item) => item.duplicate).length;
         setStatus(
           `Preserved ${loose.files.length - held} of ${files.length} files${held ? `; ${held} already held` : ""}${
             loose.skipped[0] ? `; ${loose.skipped.length} refused: ${loose.skipped[0].name}: ${loose.skipped[0].reason}` : ""
-          }.`,
+          }.${frame}`,
         );
         return;
       }
@@ -173,7 +336,7 @@ export function App() {
     if (!currentId) {
       const created = await api.create("Untitled investigation");
       setInvestigations((current) => [created, ...current]);
-      setCurrentId(created.id);
+      switchTo(created.id);
       showDrop(await api.dropText(created.id, input), input.title);
       return;
     }
@@ -234,15 +397,7 @@ export function App() {
     }
     if (lower === "agents") return setView("agents");
     if (lower === "frontier" && currentId) {
-      setView("agents");
-      setStatus("Frontier is revisiting watches and open questions.");
-      api
-        .frontier(currentId)
-        .then((result) => {
-          setDossier(result.dossier);
-          setStatus(`Frontier revisited ${result.targets.length} targets.`);
-        })
-        .catch((error: unknown) => setStatus(message(error)));
+      launchFrontier();
       return;
     }
     if (lower === "trace" && selection?.kind === "claim" && dossier) {
@@ -267,14 +422,7 @@ export function App() {
         setStatus("No claim matched that burrow query.");
         return;
       }
-      setView("agents");
-      api
-        .burrow(currentId, claim.id)
-        .then((result) => {
-          setDossier(result.dossier);
-          setStatus(`Burrow finished on “${claim.text.slice(0, 60)}…”.`);
-        })
-        .catch((error: unknown) => setStatus(message(error)));
+      launchBurrow(claim.id, claim.text);
       return;
     }
     if (lower.startsWith("rename ") && currentId) {
@@ -349,7 +497,7 @@ export function App() {
                 type="button"
                 className={item.id === currentId ? "selected" : ""}
                 onClick={() => {
-                  setCurrentId(item.id);
+                  switchTo(item.id);
                   setSelection(null);
                 }}
               >
@@ -431,7 +579,7 @@ export function App() {
                 api
                   .dropUrls(currentId, urls, asOf.validTime || null)
                   .then((batch) => {
-                    setDossier(batch.dossier);
+                    const held = acceptDossier(batch.dossier);
                     setView("inspector");
                     const first = batch.results.find((item) => item.ok);
                     if (first?.ok) setSelection({ kind: "artifact", id: first.artifactId });
@@ -441,7 +589,7 @@ export function App() {
                     setStatus(
                       `Preserved ${batch.results.length - failed.length} of ${batch.results.length} URL snapshots.${
                         failed[0] ? ` ${failed.length} not preserved; ${failed[0].url}: ${failed[0].message}` : ""
-                      }`,
+                      }${held}`,
                     );
                   })
                   .catch((error: unknown) => setStatus(message(error)));
@@ -533,6 +681,36 @@ export function App() {
             </button>
           ))}
         </nav>
+        {isFramed(asOf) && (
+          <p className="frame-note" role="status">
+            Time travel: showing {frameLabel(asOf)}. Anything you do is recorded now and does not change this view.{" "}
+            <button type="button" className="link" onClick={() => setAsOf(emptyAsOf)}>
+              Return to now
+            </button>
+          </p>
+        )}
+        {run && (
+          <RunPanel
+            run={run}
+            here={run.investigationId === currentId}
+            onOpenSubject={() => {
+              if (!run.subjectId || !dossier) return;
+              const kind = dossier.artifacts.some((item) => item.id === run.subjectId)
+                ? "artifact"
+                : dossier.entities.some((item) => item.id === run.subjectId)
+                  ? "entity"
+                  : "claim";
+              setSelection({ kind, id: run.subjectId });
+              setView("inspector");
+            }}
+            onOpenInvestigation={() => {
+              switchTo(run.investigationId);
+              setSelection(null);
+            }}
+            onAgents={() => setView("agents")}
+            onDismiss={() => setRun(null)}
+          />
+        )}
         {!currentId || !dossier ? (
           <section className="blank">
             <p>Open an investigation, then file a fragment.</p>
@@ -540,73 +718,52 @@ export function App() {
           </section>
         ) : view === "graph" ? (
           <GraphView
+            key={dossier.investigation.id}
             dossier={dossier}
             asOf={asOf}
             since={graphSince}
             selection={selection}
-            onSelect={(next) => {
+            onSelect={setSelection}
+            onOpen={(next) => {
               setSelection(next);
               setView("inspector");
             }}
           />
         ) : view === "inspector" ? (
           <Inspector
+            key={dossier.investigation.id}
             dossier={dossier}
             selection={selection}
+            busy={busy}
             onSelect={setSelection}
-            onInvestigate={(subjectId) => {
-              setView("agents");
-              setStatus("Burrow is running. Tool calls are written as they happen.");
-              api
-                .burrow(dossier.investigation.id, subjectId)
-                .then((result) => {
-                  setDossier(result.dossier);
-                  setStatus(burrowSummary(result));
-                })
-                .catch((error: unknown) => setStatus(message(error)));
-            }}
+            onInvestigate={(subjectId) => launchBurrow(subjectId, labelOf(subjectId))}
             onWatch={(subjectId) => {
               api
                 .addWatch(dossier.investigation.id, subjectId)
-                .then((next) => {
-                  setDossier(next);
-                  setStatus("Subject added to Frontier watch list.");
-                })
+                .then((next) => setStatus(`Subject added to Frontier watch list.${acceptDossier(next)}`))
                 .catch((error: unknown) => setStatus(message(error)));
             }}
-            onTribunal={(claimId) => {
-              setView("agents");
-              setStatus("Tribunal is running. The skeptic does not see the other finishes.");
-              api
-                .tribunal(dossier.investigation.id, claimId)
-                .then((result) => {
-                  setDossier(result.dossier);
-                  setStatus(tribunalStatus(result));
-                })
-                .catch((error: unknown) => setStatus(message(error)));
-            }}
+            onTribunal={(claimId) => launchTribunal(claimId, labelOf(claimId))}
             onTombstone={(targetId, targetKind) => {
               api
                 .tombstone(dossier.investigation.id, targetId, targetKind)
                 .then((next) => {
-                  setDossier(next);
+                  const held = acceptDossier(next);
                   setSelection(null);
-                  setStatus("Tombstoned. The record leaves the current view and stays in the log.");
+                  setStatus(`Tombstoned. The record left the view and stays in the log; restore it from the Dossier view.${held}`);
                 })
                 .catch((error: unknown) => setStatus(message(error)));
             }}
             onContradict={(claimId, otherClaimId) => {
               api
                 .contradict(dossier.investigation.id, claimId, otherClaimId)
-                .then((next) => {
-                  setDossier(next);
-                  setStatus("Contradiction recorded. Both claims are now contested.");
-                })
+                .then((next) => setStatus(`Contradiction recorded. Both claims are now contested.${acceptDossier(next)}`))
                 .catch((error: unknown) => setStatus(message(error)));
             }}
           />
         ) : view === "map" ? (
           <MapView
+            key={dossier.investigation.id}
             dossier={dossier}
             onSelect={(kind, id) => {
               setSelection({ kind, id });
@@ -616,26 +773,14 @@ export function App() {
         ) : view === "lab" ? (
           <HypothesisLabView
             dossier={dossier}
+            busy={busy}
             onSave={(hypothesisId, falsificationCriteria, supportClaimIds) => {
               api
                 .refineHypothesis(dossier.investigation.id, hypothesisId, { falsificationCriteria, supportClaimIds })
-                .then((next) => {
-                  setDossier(next);
-                  setStatus("Hypothesis lab entry saved on the ledger.");
-                })
+                .then((next) => setStatus(`Hypothesis lab entry saved on the ledger.${acceptDossier(next)}`))
                 .catch((error: unknown) => setStatus(message(error)));
             }}
-            onExamine={(claimId) => {
-              setView("agents");
-              setStatus("Tribunal is examining the hypothesis through its supporting claim.");
-              api
-                .tribunal(dossier.investigation.id, claimId)
-                .then((result) => {
-                  setDossier(result.dossier);
-                  setStatus(tribunalStatus(result));
-                })
-                .catch((error: unknown) => setStatus(message(error)));
-            }}
+            onExamine={(claimId) => launchTribunal(claimId, labelOf(claimId))}
             onSelect={(selection) => {
               setSelection(selection);
               setView("inspector");
@@ -661,50 +806,15 @@ export function App() {
           />
         ) : view === "agents" ? (
           <AgentsView
+            key={dossier.investigation.id}
             dossier={dossier}
             modelNote={status}
             health={health}
-            onInvestigate={(subjectId, objective) => {
-              setStatus(objective ? `Burrow forked: ${clip(objective, 80)}` : "Burrow is running. Tool calls are written as they happen.");
-              api
-                .burrow(dossier.investigation.id, subjectId, objective)
-                .then((result) => {
-                  setDossier(result.dossier);
-                  setStatus(burrowSummary(result));
-                })
-                .catch((error: unknown) => setStatus(message(error)));
-            }}
-            onTribunal={(claimId) => {
-              setStatus("Tribunal is running. The skeptic does not see the other finishes.");
-              api
-                .tribunal(dossier.investigation.id, claimId)
-                .then((result) => {
-                  setDossier(result.dossier);
-                  setStatus(tribunalStatus(result));
-                })
-                .catch((error: unknown) => setStatus(message(error)));
-            }}
-            onFrontier={() => {
-              setStatus("Frontier is revisiting open questions.");
-              api
-                .frontier(dossier.investigation.id)
-                .then((result) => {
-                  setDossier(result.dossier);
-                  const parts = [
-                    `${result.fetched.length} source${result.fetched.length === 1 ? "" : "s"} fetched`,
-                    `${result.changed.length} changed`,
-                    `${result.traces.length} agent run${result.traces.length === 1 ? "" : "s"}`,
-                    `${result.skipped.length} skipped`,
-                    `${result.pending.length} pending approval`,
-                  ];
-                  setStatus(`Frontier pass: ${parts.join(", ")}.${result.briefingId ? " Briefing on the ledger." : ""}`);
-                })
-                .catch((error: unknown) => setStatus(message(error)));
-            }}
-            onScheduleSaved={(next) => {
-              setDossier(next);
-              setStatus("Frontier revisit scheduled on the ledger.");
-            }}
+            busy={busy}
+            onInvestigate={(subjectId, objective) => launchBurrow(subjectId, labelOf(subjectId), objective)}
+            onTribunal={(claimId) => launchTribunal(claimId, labelOf(claimId))}
+            onFrontier={launchFrontier}
+            onScheduleSaved={(next) => setStatus(`Frontier revisit scheduled on the ledger.${acceptDossier(next)}`)}
             onRaiseBudget={(limit) => {
               api
                 .raiseBudget(dossier.investigation.id, limit)
@@ -725,10 +835,9 @@ export function App() {
               api
                 .setFrontierPolicy(dossier.investigation.id, input)
                 .then((next) => {
-                  setDossier(next);
                   const policy = next.frontierPolicy;
                   setStatus(
-                    `Contract recorded: fetch ${policy.autoFetch ? "auto" : "ask"}, burrow ${policy.autoBurrow ? "auto" : "ask"}, hosts ${policy.allowedHosts.length ? policy.allowedHosts.join(", ") : "any"}, ${policy.maxTurnsPerPass} turns/pass.`,
+                    `Contract recorded: fetch ${policy.autoFetch ? "auto" : "ask"}, burrow ${policy.autoBurrow ? "auto" : "ask"}, hosts ${policy.allowedHosts.length ? policy.allowedHosts.join(", ") : "any"}, ${policy.maxTurnsPerPass} turns/pass.${acceptDossier(next)}`,
                   );
                 })
                 .catch((error: unknown) => setStatus(message(error)));
@@ -764,18 +873,32 @@ export function App() {
             onMerge={(entityIds, label) => {
               api
                 .merge(dossier.investigation.id, entityIds, label)
-                .then((next) => {
-                  setDossier(next);
-                  setStatus(`Merged ${label}. Both entities remain in the log.`);
-                })
+                .then((next) => setStatus(`Merged ${label}. Both entities remain in the log.${acceptDossier(next)}`))
                 .catch((error: unknown) => setStatus(message(error)));
             }}
             onSplit={(mergeId) => {
               api
                 .split(dossier.investigation.id, mergeId)
+                .then((next) => setStatus(`Split the merge. The identities are candidates again.${acceptDossier(next)}`))
+                .catch((error: unknown) => setStatus(message(error)));
+            }}
+            onRestore={(tombstone) => {
+              api
+                .restore(dossier.investigation.id, tombstone.targetId)
                 .then((next) => {
-                  setDossier(next);
-                  setStatus("Split the merge. The identities are candidates again.");
+                  const held = acceptDossier(next);
+                  // A claim or name read from a source that is itself tombstoned stays out of view until the source is restored.
+                  const back =
+                    next.artifacts.some((item) => item.id === tombstone.targetId) ||
+                    next.claims.some((item) => item.id === tombstone.targetId) ||
+                    next.entities.some((item) => item.id === tombstone.targetId);
+                  setStatus(
+                    `${
+                      back
+                        ? `Restored the ${tombstone.targetKind} “${clip(tombstone.label, 70)}”. The tombstone and the restore both stay in the log.`
+                        : `The tombstone on “${clip(tombstone.label, 70)}” is lifted, but its source is still tombstoned; restore the source to bring it back into view.`
+                    }${held}`,
+                  );
                 })
                 .catch((error: unknown) => setStatus(message(error)));
             }}
@@ -795,18 +918,161 @@ export function App() {
   );
 }
 
+/**
+ * The campaign launched from this workbench, above whichever view is open: what it is working on
+ * and how far the ledger says it has got while it runs, then what it measured.
+ */
+function RunPanel({
+  run,
+  here,
+  onOpenSubject,
+  onOpenInvestigation,
+  onAgents,
+  onDismiss,
+}: {
+  run: Run;
+  /** False when the person has moved to another investigation since launching. */
+  here: boolean;
+  onOpenSubject: () => void;
+  onOpenInvestigation: () => void;
+  onAgents: () => void;
+  onDismiss: () => void;
+}) {
+  const running = run.state === "running";
+  const [now, setNow] = useState(() => Date.now());
+  const [live, setLive] = useState<ActiveCampaign | null>(null);
+  useEffect(() => {
+    if (!running) {
+      setLive(null);
+      return;
+    }
+    let cancelled = false;
+    const poll = () => {
+      setNow(Date.now());
+      api
+        .activeCampaigns(run.investigationId)
+        .then((items) => {
+          if (cancelled) return;
+          setLive(items.find((item) => item.kind === run.kind && (run.subjectId === null || item.subjectId === run.subjectId)) ?? null);
+        })
+        .catch(() => undefined);
+    };
+    poll();
+    const timer = setInterval(poll, 1500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [running, run.investigationId, run.kind, run.subjectId, run.startedAt]);
+  const state = running ? (live?.stopping ? "stopping" : live?.paused ? "paused" : "running") : run.state === "failed" ? "failed" : "finished";
+  return (
+    <section className={`run ${run.state}`} aria-live="polite" aria-label="Campaign launched from this workbench">
+      <div className="run-head">
+        <span className={`badge ${running ? (live?.paused ? "hypothetical" : "auto") : run.state === "failed" ? "contested" : "independently_corroborated"}`}>{state}</span>
+        <span className="kind">{RUN_NAMES[run.kind]}</span>
+        <span className="run-label" title={run.label}>
+          {clip(run.label, 110)}
+        </span>
+        {!here && <span className="muted small">in “{clip(run.investigationTitle, 40)}”</span>}
+        {running && (
+          <span className="muted small">
+            {Math.max(0, Math.round((now - run.startedAt) / 1000))}s · {live ? `${live.steps} step${live.steps === 1 ? "" : "s"} on the ledger` : "starting"}
+          </span>
+        )}
+        <span className="run-actions">
+          {running && live && !live.stopping && (
+            <button
+              type="button"
+              title="Lanes finish the call in flight, then wait before their next model call."
+              onClick={() => {
+                api
+                  .pauseCampaign(live.id, live.paused ? "resume" : "pause")
+                  .then(setLive)
+                  .catch(() => undefined);
+              }}
+            >
+              {live.paused ? "Resume" : "Pause"}
+            </button>
+          )}
+          {running && live && !live.stopping && (
+            <button
+              type="button"
+              onClick={() => {
+                api
+                  .stopCampaign(live.id)
+                  .then(setLive)
+                  .catch(() => undefined);
+              }}
+            >
+              Terminate
+            </button>
+          )}
+          {!here && (
+            <button type="button" className="link" onClick={onOpenInvestigation}>
+              Go to that investigation
+            </button>
+          )}
+          {here && !running && run.subjectId && (
+            <button type="button" className="link" onClick={onOpenSubject}>
+              Open the subject
+            </button>
+          )}
+          {here && !running && (
+            <button type="button" className="link" onClick={onAgents}>
+              Full record in Agents
+            </button>
+          )}
+          {!running && (
+            <button type="button" className="link" onClick={onDismiss}>
+              Dismiss
+            </button>
+          )}
+        </span>
+      </div>
+      {!running && <p className={run.state === "failed" ? "run-summary warn" : "run-summary"}>{run.summary}</p>}
+      {run.facts.length > 0 && (
+        <ul className="run-facts">
+          {run.facts.map((fact, index) => (
+            <li key={`${index}-${fact.slice(0, 24)}`}>{fact}</li>
+          ))}
+        </ul>
+      )}
+      {run.traces.length > 0 && (
+        <ol className="run-traces">
+          {run.traces.map((trace) => (
+            <li key={trace.taskId}>
+              <span className="kind">{trace.role}</span>
+              <em>{trace.status}</em>
+              <span className="muted small">
+                {trace.model} · {trace.toolCalls ?? 0} tool call{trace.toolCalls === 1 ? "" : "s"}
+              </span>
+              <span>
+                {trace.error
+                  ? trace.error
+                  : trace.findings.map((finding) => `${finding.kind}: ${finding.text}`).join(" | ") || trace.uncertainty || "No findings."}
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
 function DossierView({
   dossier,
   onSelect,
   onExport,
   onMerge,
   onSplit,
+  onRestore,
 }: {
   dossier: Dossier;
   onSelect: (selection: Selection) => void;
   onExport: () => void;
   onMerge: (entityIds: string[], label: string) => void;
   onSplit: (mergeId: string) => void;
+  onRestore: (tombstone: Dossier["tombstones"][number]) => void;
 }) {
   return (
     <article className="dossier">
@@ -926,6 +1192,31 @@ function DossierView({
           </ul>
         </section>
       )}
+      {dossier.tombstones.length > 0 && (
+        <section id="tombstones">
+          <h2>Tombstoned records</h2>
+          <p className="muted small">
+            Out of view, still in the log. Restoring is another event: the record returns with everything that was read from it.
+          </p>
+          <ul className="tombstones">
+            {dossier.tombstones.map((tombstone) => (
+              <li key={tombstone.targetId}>
+                <span className="badge hypothetical">{tombstone.targetKind}</span>
+                <span className="tombstone-label">{clip(tombstone.label, 140)}</span>
+                <span className="muted small">
+                  tombstoned {tombstone.recordedAt.slice(0, 16).replace("T", " ")}
+                  {tombstone.hides.claims + tombstone.hides.entities > 0
+                    ? ` · also hides ${tombstone.hides.claims} claim${tombstone.hides.claims === 1 ? "" : "s"} and ${tombstone.hides.entities} name${tombstone.hides.entities === 1 ? "" : "s"} read from it`
+                    : ""}
+                </span>
+                <button type="button" onClick={() => onRestore(tombstone)}>
+                  Restore
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <section>
         <h2>Operations</h2>
         <ol className="ops">
@@ -946,6 +1237,7 @@ function DossierView({
 function Inspector({
   dossier,
   selection,
+  busy,
   onSelect,
   onContradict,
   onTombstone,
@@ -955,6 +1247,8 @@ function Inspector({
 }: {
   dossier: Dossier;
   selection: Selection | null;
+  /** A campaign launched from this workbench is running; launch controls wait for it. */
+  busy: boolean;
   onSelect: (selection: Selection) => void;
   onContradict: (claimId: string, otherClaimId: string) => void;
   onTombstone: (targetId: string, targetKind: "artifact" | "claim" | "entity") => void;
@@ -979,6 +1273,8 @@ function Inspector({
         ? dossier.claims.filter((claim) => claim.artifactId === artifact.id)
         : dossier.claims;
   const [otherId, setOtherId] = useState("");
+  // The claim chosen as the other side belongs to the claim that was selected when it was chosen.
+  useEffect(() => setOtherId(""), [selectedClaim?.id]);
 
   return (
     <section className="inspector">
@@ -1001,11 +1297,11 @@ function Inspector({
         </ul>
         {selection && (
           <div className="drop-actions">
-            <button type="button" onClick={() => onInvestigate(selection.id)}>
+            <button type="button" disabled={busy} title={busy ? RUNNING_NOTE : undefined} onClick={() => onInvestigate(selection.id)}>
               Investigate
             </button>
             {selection.kind === "claim" && (
-              <button type="button" onClick={() => onTribunal(selection.id)}>
+              <button type="button" disabled={busy} title={busy ? RUNNING_NOTE : undefined} onClick={() => onTribunal(selection.id)}>
                 Convene tribunal
               </button>
             )}
@@ -1216,12 +1512,16 @@ function GraphView({
   since: initialSince,
   selection,
   onSelect,
+  onOpen,
 }: {
   dossier: Dossier;
   asOf: AsOf;
   since: string | null;
   selection: Selection | null;
+  /** Marks a node as selected and stays in the graph, so a second click can draw a path. */
   onSelect: (selection: Selection) => void;
+  /** Leaves the graph for the Inspector on that record. */
+  onOpen: (selection: Selection) => void;
 }) {
   const [kinds, setKinds] = useState({ artifact: true, claim: true, entity: true });
   const [pathAnchor, setPathAnchor] = useState<string | null>(null);
@@ -1269,9 +1569,38 @@ function GraphView({
       .catch((error: Error) => setDiffNote(error.message));
   }
 
+  const selectedNode = selection ? dossier.graph.nodes.find((node) => node.id === selection.id) : undefined;
+  const anchorNode = pathAnchor ? dossier.graph.nodes.find((node) => node.id === pathAnchor) : undefined;
+
   return (
     <div className="graph-scroll">
-      <p className="muted">Click a node, then another to highlight a shortest path. Click the same node to clear.</p>
+      <p className="muted">
+        Click a node to select it, then another to highlight a shortest path between them. Click the first node again to clear. Double-click a
+        node to open it in the Inspector.
+      </p>
+      <div className="graph-filters graph-selection" aria-live="polite">
+        {selectedNode ? (
+          <>
+            <span>
+              Selected {selectedNode.kind}: <strong>{clip(selectedNode.label, 70)}</strong>
+            </span>
+            <button type="button" className="link" onClick={() => onOpen({ kind: selectedNode.kind, id: selectedNode.id })}>
+              Open in Inspector
+            </button>
+            <span className="graph-stat">
+              {pathNodes && anchorNode
+                ? pathNodes.length > 0
+                  ? `Path from ${clip(anchorNode.label, 30)}: ${pathNodes.length - 1} link${pathNodes.length === 2 ? "" : "s"}.`
+                  : `No path from ${clip(anchorNode.label, 30)} to this node.`
+                : anchorNode
+                  ? "Click another node for the shortest path."
+                  : ""}
+            </span>
+          </>
+        ) : (
+          <span>Nothing selected.</span>
+        )}
+      </div>
       <div className="graph-filters">
         {(["artifact", "claim", "entity"] as const).map((kind) => (
           <label key={kind}>
@@ -1307,7 +1636,7 @@ function GraphView({
         <ul className="graph-relabeled">
           {diff.relabeled.map((item) => (
             <li key={item.claimId}>
-              <button type="button" className="link" onClick={() => onSelect({ kind: "claim", id: item.claimId })}>
+              <button type="button" className="link" onClick={() => onOpen({ kind: "claim", id: item.claimId })}>
                 {clip(item.text, 90)}
               </button>{" "}
               <span className="muted">
@@ -1361,10 +1690,11 @@ function GraphView({
                   setPathNodes(null);
                   return;
                 }
-                const path = shortestPath(dossier, pathAnchor, node.id);
-                setPathNodes(path);
+                // An empty path means one was looked for and the two nodes are not connected.
+                setPathNodes(shortestPath(dossier, pathAnchor, node.id) ?? []);
                 onSelect({ kind: node.kind, id: node.id });
               }}
+              onDoubleClick={() => onOpen({ kind: node.kind, id: node.id })}
             >
               <rect width={box.w} height={box.h} rx="2" className={`node ${node.kind}${active ? " active" : ""} ${marks.join(" ")}`} />
               <text x="12" y="22" className="node-kind">
@@ -1618,6 +1948,54 @@ function burrowSummary(result: BurrowResult): string {
 /** The run finished, but the ledger cap was reached before its campaign record could be written. */
 const NOT_RECORDED = " The ledger cap was reached, so this run is not in the Campaigns list. Raise the cap before the next one.";
 
+/** Why a launch control is disabled. */
+const RUNNING_NOTE = "A campaign started from this workbench is still running. One runs at a time.";
+
+/** The measured lines of a burrow, for the run panel: one per branch, then what converged and what it opened. */
+function burrowFacts(result: BurrowResult): string[] {
+  return [
+    ...result.branches.map(
+      (branch) =>
+        `${branch.role} branch ${branch.status}${branch.skipReason ? ` (${branch.skipReason})` : ""}: ${branch.retrieved} grounded, ${branch.inferred} inferred, ${branch.unverified} unverified in ${branch.turns} turn${branch.turns === 1 ? "" : "s"} and ${branch.toolCalls} tool call${branch.toolCalls === 1 ? "" : "s"}${
+          branch.done ? `; completion criterion ${branch.criterion}` : ""
+        }. ${clip(branch.objective, 140)}`,
+    ),
+    ...result.convergences.map((item) => `Branches converged on “${item.label}”. Check whether they share a source before treating it as corroboration.`),
+    ...result.triggered.map((question) => `Opened a question: ${clip(question.text, 160)}`),
+  ];
+}
+
+function tribunalFacts(result: TribunalResult): string[] {
+  const models = [...new Set(result.traces.filter((trace) => trace.role !== "adjudicator").map((trace) => trace.model))];
+  const textOf = (claimId: string) => clip(result.dossier.claims.find((claim) => claim.id === claimId)?.text ?? claimId, 90);
+  return [
+    result.independence === "models"
+      ? `Panel independence by models: the three briefs came from ${models.length} different models (${models.join(", ")}).`
+      : `Panel independence by context only: one model (${models.join(", ") || "unknown"}) wrote every brief, each without seeing the others.`,
+    ...result.recordedContradictions.map((pair) => `Recorded on the ledger as in conflict: “${textOf(pair.claimId)}” and “${textOf(pair.otherClaimId)}”.`),
+  ];
+}
+
+function frontierSummary(result: FrontierResult): string {
+  const parts = [
+    `${result.fetched.length} source${result.fetched.length === 1 ? "" : "s"} fetched`,
+    `${result.changed.length} changed`,
+    `${result.traces.length} agent run${result.traces.length === 1 ? "" : "s"}`,
+    `${result.skipped.length} skipped`,
+    `${result.pending.length} pending approval`,
+  ];
+  return `${result.terminated ? "Frontier pass terminated" : "Frontier pass"}: ${parts.join(", ")}.${result.briefingId ? " Briefing on the ledger." : ""}`;
+}
+
+function frontierFacts(result: FrontierResult): string[] {
+  return [
+    ...result.fetched.map((item) => `Fetched and preserved ${item.url}: ${item.claims} claim${item.claims === 1 ? "" : "s"} anchored.`),
+    ...result.changed.map((item) => `${item.url} changed; the new snapshot is preserved beside the old one.`),
+    ...result.skipped.map((item) => `Skipped ${item.subjectId.slice(0, 8)}: ${item.reason}.`),
+    ...result.pending.map((item) => `Waiting for approval (${item.kind.replace(/_/g, " ")}): ${clip(item.label, 110)}. ${item.reason}.`),
+  ];
+}
+
 function toLocalInput(iso: string): string {
   const date = new Date(iso);
   const pad = (value: number) => String(value).padStart(2, "0");
@@ -1791,11 +2169,13 @@ function MapView({
 
 function HypothesisLabView({
   dossier,
+  busy,
   onSave,
   onExamine,
   onSelect,
 }: {
   dossier: Dossier;
+  busy: boolean;
   onSave: (hypothesisId: string, falsificationCriteria: string, supportClaimIds: string[]) => void;
   onExamine: (claimId: string) => void;
   onSelect: (selection: Selection) => void;
@@ -1843,7 +2223,7 @@ function HypothesisLabView({
                   <td>
                     {row.examined ? <span className="badge">tribunal held</span> : null}
                     {row.support[0] ? (
-                      <button type="button" onClick={() => onExamine(row.support[0]!.id)}>
+                      <button type="button" disabled={busy} title={busy ? RUNNING_NOTE : undefined} onClick={() => onExamine(row.support[0]!.id)}>
                         Examine
                       </button>
                     ) : (
@@ -2196,6 +2576,7 @@ function AgentsView({
   dossier,
   modelNote,
   health,
+  busy,
   onInvestigate,
   onTribunal,
   onFrontier,
@@ -2207,6 +2588,8 @@ function AgentsView({
   dossier: Dossier;
   modelNote: string;
   health: Health | null;
+  /** A campaign launched from this workbench is running; launch controls wait for it. */
+  busy: boolean;
   onInvestigate: (subjectId: string, objective?: string) => void;
   onTribunal: (claimId: string) => void;
   onFrontier: () => void;
@@ -2216,7 +2599,9 @@ function AgentsView({
   onPolicy: (input: { autoFetch?: boolean; autoBurrow?: boolean; allowedHosts?: string[]; maxTurnsPerPass?: number }) => void;
 }) {
   const steps = dossier.operations.filter((operation) => operation.kind.startsWith("agent."));
-  const toolSteps = steps.filter((operation) => operation.kind === "agent.tool");
+  // A web search is a tool call with its own step kind, so the query, the backend and the number of leads are on the record.
+  const searchSteps = steps.filter((operation) => operation.kind === "agent.search");
+  const toolSteps = steps.filter((operation) => operation.kind === "agent.tool" || operation.kind === "agent.search");
   const usedBudget = dossier.operations.filter((operation) => operation.kind.startsWith("agent.")).length;
   const ledgerUsed = dossier.operations.length;
   const cap = dossier.investigation.toolCallLimit;
@@ -2254,7 +2639,11 @@ function AgentsView({
       <section>
         <h2>Operations monitor</h2>
         <p className="muted">
-          Ledger operations {ledgerUsed} / cap {cap} · agent steps {usedBudget} · tool calls logged {toolSteps.length}
+          Ledger operations {ledgerUsed} / cap {cap} · agent steps {usedBudget} · tool calls logged {toolSteps.length} · web searches {searchSteps.length}
+        </p>
+        <p className="muted small">
+          Web search: {health ? health.search.detail : "not loaded"} Results are leads, not evidence: a page counts only once an agent has fetched
+          and preserved it.
         </p>
         {nearCap ? <p className="warn">The ledger cap is nearly spent. Agents stop writing when it is reached.</p> : null}
         <button type="button" onClick={() => onRaiseBudget(cap * 2)}>
@@ -2314,8 +2703,8 @@ function AgentsView({
           One pass: re-fetch watched sources, fetch cited sources that are not held, then burrow conflicts and open questions. Every
           target becomes a campaign; subjects worked in the last 6h are skipped.
         </p>
-        <button type="button" onClick={onFrontier}>
-          Run a Frontier pass
+        <button type="button" disabled={busy} title={busy ? RUNNING_NOTE : undefined} onClick={onFrontier}>
+          {busy ? "A campaign is running…" : "Run a Frontier pass"}
         </button>
         <button
           type="button"
@@ -2343,7 +2732,9 @@ function AgentsView({
           What the Frontier may do unasked. Everything else is listed below as a pending decision. Each change is appended to the
           ledger.
         </p>
-        <div className="policy">
+        {/* The text boxes keep what was typed until they lose focus, so they are rebuilt whenever the
+            recorded contract is a different one: another investigation, a saved change, a time-travel frame. */}
+        <div className="policy" key={`${dossier.investigation.id}:${dossier.frontierPolicy.recordedAt}`}>
           <label>
             <input
               type="checkbox"
@@ -2404,7 +2795,7 @@ function AgentsView({
               <p className="muted small">{item.reasons.join(" · ")}</p>
               {!item.automatic && item.kind !== "change_check" && item.kind !== "missing_source" ? (
                 <div className="drop-actions">
-                  <button type="button" onClick={() => onInvestigate(item.subjectId)}>
+                  <button type="button" disabled={busy} title={busy ? RUNNING_NOTE : undefined} onClick={() => onInvestigate(item.subjectId)}>
                     Approve: burrow now
                   </button>
                 </div>
@@ -2448,10 +2839,10 @@ function AgentsView({
             <li key={claim.id}>
               <span>{claim.text}</span>
               <div className="drop-actions">
-                <button type="button" onClick={() => onInvestigate(claim.id)}>
+                <button type="button" disabled={busy} title={busy ? RUNNING_NOTE : undefined} onClick={() => onInvestigate(claim.id)}>
                   Investigate
                 </button>
-                <button type="button" onClick={() => onTribunal(claim.id)}>
+                <button type="button" disabled={busy} title={busy ? RUNNING_NOTE : undefined} onClick={() => onTribunal(claim.id)}>
                   Tribunal
                 </button>
               </div>
@@ -2536,7 +2927,7 @@ function AgentsView({
                             <span className="muted">—</span>
                           ) : (
                             branch.nextActions.slice(0, 2).map((action) => (
-                              <button key={action} type="button" className="link" title={action} onClick={() => onInvestigate(campaign.subjectId, action)}>
+                              <button key={action} type="button" className="link" disabled={busy} title={busy ? RUNNING_NOTE : action} onClick={() => onInvestigate(campaign.subjectId, action)}>
                                 {branch.status === "completed" ? "fork" : "resume"}: {clip(action, 60)}
                               </button>
                             ))
@@ -2568,10 +2959,10 @@ function AgentsView({
         {steps.length === 0 && <p className="muted">No agent step operations in this investigation.</p>}
         <ol className="ops">
           {steps.map((operation) => (
-            <li key={operation.id}>
+            <li key={operation.id} className={operation.kind === "agent.search" ? "search-step" : ""}>
               <span>{operation.recordedAt.slice(0, 19).replace("T", " ")}</span>
               <strong>{operation.kind}</strong>
-              <em>{operation.status}</em>
+              <em>{operation.kind === "agent.search" ? "leads only" : operation.status}</em>
               <span>{operation.summary}</span>
             </li>
           ))}
@@ -2595,16 +2986,13 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : "Something failed.";
 }
 
-function tribunalStatus(result: {
-  recorded: boolean;
-  traces: { role: string; status: string }[];
-  recordedContradictions: { claimId: string; otherClaimId: string }[];
-}): string {
+function tribunalStatus(result: TribunalResult): string {
   const roles = result.traces.map((trace) => `${trace.role}:${trace.status}`).join(", ");
   const recorded = result.recordedContradictions.length;
+  const verb = result.terminated ? "terminated" : "finished";
   const outcome =
     recorded > 0
-      ? `Tribunal finished (${roles}). Adjudicator recorded ${recorded} contradiction${recorded === 1 ? "" : "s"} on the ledger.`
-      : `Tribunal finished (${roles}). No new contradiction recorded.`;
+      ? `Tribunal ${verb} (${roles}). Adjudicator recorded ${recorded} contradiction${recorded === 1 ? "" : "s"} on the ledger.`
+      : `Tribunal ${verb} (${roles}). No new contradiction recorded.`;
   return `${outcome}${result.recorded === false ? NOT_RECORDED : ""}`;
 }

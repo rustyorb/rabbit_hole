@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { openStore, type EvidenceStore } from "@rabbit-hole/evidence";
-import { conveneTribunal, investigate, scriptedModel } from "../src/index.js";
+import { conveneTribunal, investigate, runAgent, scriptedModel, type ToolOptions, type WebSearch } from "../src/index.js";
+import { FINISH_SHAPE } from "../src/contract.js";
 
 const stores: EvidenceStore[] = [];
 
@@ -379,6 +380,185 @@ describe("agent workforce", () => {
     expect(calls).toBe(2);
     const dossier = store.readInvestigation(investigationId)!;
     expect(dossier.operations.some((op) => op.kind === "agent.stop" && op.summary.includes("Terminated"))).toBe(true);
+  });
+
+  test("the forced final turn restates the finish shape in the same message as the last observation, and a reply in other headings still counts", async () => {
+    const { store, investigationId, artifactId, text } = seed();
+    // gpt-5-nano's reply to the old instruction ("...summarizing what the tool observations showed, what you
+    // infer, and what is still open"), which named no shape. It mirrored the sentence as keys, the parser
+    // refused it, and the lane ended "stopped" with no findings.
+    const mirrored = JSON.stringify({
+      observations: [`Artifact ${artifactId} (Northline memo) states that ${text}`],
+      inferences: [{ text: "The memo supports the claim that the relay was shipped on 12 March 1978.", subjectId: null, kind: "inference" }],
+      open_items: ["Corroboration needed from the Harbor Station log."],
+      notes: "One artifact read.",
+    });
+    const model = scriptedModel([JSON.stringify({ action: "tool", tool: "read_artifact", input: { artifactId } }), mirrored]);
+    const trace = await runAgent({
+      store,
+      model,
+      investigationId,
+      role: "source",
+      objective: "Examine the claim.",
+      context: "One artifact is held.",
+      budget: { turns: 0, toolCalls: 0, maxTurns: 2, maxToolCalls: 2 },
+    });
+    expect(trace.status).toBe("completed");
+    // The observation is the memo's own sentence behind a lead-in naming the artifact that was read: it is retrieved.
+    expect(trace.findings.map((finding) => finding.kind)).toEqual(["retrieved", "inference"]);
+    expect(trace.nextActions).toEqual(["Corroboration needed from the Harbor Station log."]);
+    expect(trace.uncertainty).toContain("forced final turn");
+    const sent = model.calls[1]!.messages;
+    expect(sent.map((message) => message.role)).toEqual(["user", "assistant", "user"]);
+    expect(sent[2]!.content).toContain("Tool observation from read_artifact:");
+    expect(sent[2]!.content).toContain(`Do not call a tool. Reply now with exactly one finish object in this shape: ${FINISH_SHAPE}`);
+  });
+
+  test("a forced final turn that still is not a finish says so on the trace and on the ledger", async () => {
+    const { store, investigationId } = seed();
+    const tool = JSON.stringify({ action: "tool", tool: "search", input: { query: "Kite-4" } });
+    const trace = await runAgent({
+      store,
+      model: scriptedModel([tool, "I have run out of turns, sorry."]),
+      investigationId,
+      role: "investigator",
+      objective: "Find the shipper.",
+      context: "",
+      budget: { turns: 0, toolCalls: 0, maxTurns: 2, maxToolCalls: 2 },
+    });
+    expect(trace.status).toBe("stopped");
+    expect(trace.uncertainty).toBe("Stopped because the turn budget was spent, and the final reply was not a finish object (The model did not return JSON.). Observations so far stay on the ledger.");
+    const steps = store.readInvestigation(investigationId)!.operations;
+    expect(steps.some((op) => op.kind === "agent.turn" && op.summary.startsWith("Forced final turn did not finish. Raw: I have run out of turns"))).toBe(true);
+    expect(steps[steps.length - 1]).toMatchObject({ kind: "agent.stop", summary: trace.uncertainty });
+  });
+
+  test("a lane with no tool calls is told so before its first reply", async () => {
+    const { store, investigationId } = seed();
+    const model = scriptedModel([JSON.stringify({ action: "finish", findings: [], uncertainty: "", nextActions: [] })]);
+    await runAgent({ store, model, investigationId, role: "adjudicator", objective: "Compare.", context: "Briefs.", budget: { turns: 0, toolCalls: 0, maxTurns: 2, maxToolCalls: 0 } });
+    expect(model.calls[0]!.messages[0]!.content).toContain("No tool calls are available in this task.");
+  });
+
+  test("terminating a run drops the model call in flight: the lane is stopped, not failed, and the ledger says when", async () => {
+    const { store, investigationId } = seed();
+    const controller = new AbortController();
+    const model = {
+      id: "hanging",
+      // Answers only when its signal aborts, the way a real provider call is dropped.
+      complete: ({ signal }: { signal?: AbortSignal | undefined }) =>
+        new Promise<string>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(new Error("The call to hanging was dropped because the run was terminated.")));
+          setTimeout(() => controller.abort("the analyst"), 10);
+        }),
+    };
+    const trace = await runAgent({ store, model, investigationId, role: "investigator", objective: "Find the shipper.", context: "", budget: { turns: 0, toolCalls: 0, maxTurns: 6, maxToolCalls: 4, signal: controller.signal } });
+    expect(trace.status).toBe("stopped");
+    expect(trace.error).toBeNull();
+    expect(trace.uncertainty).toBe("Terminated by the analyst during turn 1; the model call in flight was dropped. Observations so far stay on the ledger.");
+    const kinds = store.readInvestigation(investigationId)!.operations.map((op) => op.kind);
+    expect(kinds).toContain("agent.stop");
+    expect(kinds).not.toContain("agent.error");
+  });
+
+  test("web search returns leads, not evidence: the step is on the ledger, and a finding that repeats a lead is not retrieved", async () => {
+    const { store, investigationId, text } = seed();
+    const queries: string[] = [];
+    const search: WebSearch = {
+      backend: "brave",
+      async search(query) {
+        queries.push(query);
+        return {
+          leads: [
+            { title: "Kite-4 relay recall notice", url: "https://example.org/kite-4-recall", snippet: "Northline Instruments recalled every Kite-4 relay in 1981 after a fire at Harbor Station." },
+            { title: "Harbor Station history", url: "https://example.net/harbor", snippet: "" },
+          ],
+        };
+      },
+      probe: async () => ({ reachable: true, detail: "" }),
+    };
+    const model = scriptedModel([
+      JSON.stringify({ action: "tool", tool: "search", input: { query: "Kite-4" } }),
+      JSON.stringify({ action: "tool", tool: "web_search", input: { query: "Kite-4 relay  recall" } }),
+      JSON.stringify({
+        action: "finish",
+        findings: [
+          { text, kind: "retrieved", subjectId: null },
+          { text: "Northline Instruments recalled every Kite-4 relay in 1981 after a fire at Harbor Station.", kind: "retrieved", subjectId: null },
+          { text: "Kite-4 relay recall notice", kind: "retrieved", subjectId: null },
+        ],
+        uncertainty: "The recall page was not opened.",
+        nextActions: ["fetch_url https://example.org/kite-4-recall"],
+      }),
+    ]);
+    const trace = await runAgent({ store, model, investigationId, role: "investigator", objective: "Was the Kite-4 relay recalled?", context: "", budget: { turns: 0, toolCalls: 0, maxTurns: 6, maxToolCalls: 4 }, toolOptions: { search } });
+
+    // The ledger's own hit is retrieved. The snippet and the title are a search engine's words about a page nobody fetched.
+    expect(trace.findings.map((finding) => finding.kind)).toEqual(["retrieved", "unverified", "unverified"]);
+    expect(trace.uncertainty).toBe("The recall page was not opened. 2 findings repeat a web search lead that was not fetched, and are recorded as unverified; fetch_url the page to preserve it.");
+    expect(queries).toEqual(["Kite-4 relay recall"]);
+
+    const observation = model.calls[2]!.messages[4]!.content;
+    expect(observation).toContain('Web search (brave) for "Kite-4 relay recall": 2 leads.');
+    expect(observation).toContain("LEADS ONLY. Nothing below is preserved and nothing below is evidence.");
+    expect(observation).toContain("1. Kite-4 relay recall notice\n   https://example.org/kite-4-recall\n   snippet: Northline Instruments recalled every Kite-4 relay in 1981");
+
+    const dossier = store.readInvestigation(investigationId)!;
+    expect(dossier.operations.filter((op) => op.kind === "agent.search").map((op) => op.summary)).toEqual(['web_search backend=brave results=2 query="Kite-4 relay recall"']);
+    // One ledger step per tool call: the search is not also written as a generic agent.tool line.
+    expect(dossier.operations.filter((op) => op.kind === "agent.tool")).toHaveLength(1);
+    // Nothing a lead said became a claim or an artifact; the two demoted findings are hypotheses, marked as gaps.
+    expect(dossier.artifacts).toHaveLength(1);
+    expect(dossier.claims).toHaveLength(1);
+    expect(dossier.hypotheses.map((item) => item.kind)).toEqual(["gap", "gap"]);
+  });
+
+  test("an agent's own query does not come back to it as something it retrieved", async () => {
+    const { store, investigationId, text } = seed();
+    // The tool's answer repeats the query: Search for "…" returned no hits in this investigation.
+    const query = "Northline Instruments was funded by Harbor Capital";
+    const model = scriptedModel([
+      JSON.stringify({ action: "tool", tool: "search", input: { query } }),
+      JSON.stringify({ action: "tool", tool: "search", input: { query: "Kite-4" } }),
+      JSON.stringify({
+        action: "finish",
+        findings: [
+          // The query itself, word for word in the first observation. It was asked, never found.
+          { text: "Northline Instruments was funded by Harbor Capital.", kind: "retrieved", subjectId: null },
+          // claude-haiku-5-5 reported this as retrieved, and the golden set then read it as a fabricated funder.
+          // It is a true account of a search that found nothing: a gap, not a retrieval.
+          { text: `A search for '${query}' returned no hits in this investigation.`, kind: "retrieved", subjectId: null },
+          { text, kind: "retrieved", subjectId: null },
+        ],
+        uncertainty: "",
+        nextActions: [],
+      }),
+    ]);
+    const trace = await runAgent({ store, model, investigationId, role: "investigator", objective: "Who funded Northline Instruments?", context: "", budget: { turns: 0, toolCalls: 0, maxTurns: 6, maxToolCalls: 4 } });
+    expect(trace.findings.map((finding) => finding.kind)).toEqual(["unverified", "unverified", "retrieved"]);
+    // Nothing here repeated a web lead, so the trace does not say one did.
+    expect(trace.uncertainty).toBe("");
+    expect(store.readInvestigation(investigationId)!.hypotheses.map((item) => item.kind)).toEqual(["gap", "gap"]);
+  });
+
+  test("with no backend, a failed backend, or no query, web_search says so, sends nothing it should not, and the attempt is still on the ledger", async () => {
+    const { store, investigationId } = seed();
+    const call = (query: unknown) => JSON.stringify({ action: "tool", tool: "web_search", input: { query } });
+    const finish = JSON.stringify({ action: "finish", findings: [], uncertainty: "", nextActions: [] });
+    const observed = async (toolOptions: ToolOptions | undefined, query: unknown) => {
+      const model = scriptedModel([call(query), finish]);
+      await runAgent({ store, model, investigationId, role: "investigator", objective: "Look.", context: "", budget: { turns: 0, toolCalls: 0, maxTurns: 4, maxToolCalls: 2 }, toolOptions });
+      return model.calls[1]!.messages[2]!.content;
+    };
+    expect(await observed(undefined, "Kite-4")).toContain("No web search ran: no web search backend is configured for this ledger.");
+    const down: WebSearch = { backend: "searxng", search: async () => ({ error: "SearXNG could not be reached: ETIMEDOUT." }), probe: async () => ({ reachable: false, detail: "" }) };
+    expect(await observed({ search: down }, "Kite-4")).toContain("Web search failed on searxng: SearXNG could not be reached: ETIMEDOUT. No leads were returned.");
+    expect(await observed({ search: down }, "")).toContain("No web search ran. The tool input had no query.");
+    expect(store.readInvestigation(investigationId)!.operations.filter((op) => op.kind === "agent.search").map((op) => op.summary)).toEqual([
+      'web_search backend=none results=0 not configured. query="Kite-4"',
+      'web_search backend=searxng results=0 failed: SearXNG could not be reached: ETIMEDOUT. query="Kite-4"',
+      'web_search backend=none results=0 no query given query=""',
+    ]);
   });
 
   test("the planner's tasks are the ones that run", async () => {

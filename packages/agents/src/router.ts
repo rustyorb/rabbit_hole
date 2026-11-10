@@ -1,5 +1,5 @@
 import type { AgentRole } from "./contract.js";
-import { modelFromEnvAsync, modelFromSpec, type LanguageModel, type ModelProbe } from "./model.js";
+import { modelFromSpec, resolveModelFromEnv, type LanguageModel, type ModelProbe } from "./model.js";
 
 /**
  * Light work (decomposition, ledger lookups) and deep work (adversarial examination, adjudication)
@@ -111,6 +111,15 @@ export function singleLaneRouter(model: LanguageModel, source = "default"): Mode
  * detection path. Returns null only when no model can be built at all.
  */
 export async function routerFromEnv(env: NodeJS.ProcessEnv = process.env): Promise<ModelRouter | null> {
+  return (await fabricFromEnv(env)).router;
+}
+
+/**
+ * The router, and everything the environment asked for that could not be built. The notes are
+ * returned even when there is no router at all, so "no model" always comes with the reason: a key
+ * with no model id beside it, a lane spec with no credentials, a local server with nothing loaded.
+ */
+export async function fabricFromEnv(env: NodeJS.ProcessEnv = process.env): Promise<{ router: ModelRouter | null; notes: string[] }> {
   const lanes: ModelLane[] = [];
   const warnings: string[] = [];
   const add = (spec: string | undefined, tier: ModelTier, source: string) => {
@@ -130,12 +139,14 @@ export async function routerFromEnv(env: NodeJS.ProcessEnv = process.env): Promi
   const hasLight = lanes.some((lane) => lane.tier === "light");
   const hasDeep = lanes.some((lane) => lane.tier === "deep");
   if (!hasLight || !hasDeep) {
-    const fallback = await modelFromEnvAsync(env);
-    if (fallback) {
-      if (!hasLight) lanes.push({ tier: "light", model: fallback, source: "default" });
-      if (!hasDeep) lanes.push({ tier: "deep", model: fallback, source: "default" });
+    const fallback = await resolveModelFromEnv(env);
+    if (fallback.model) {
+      if (!hasLight) lanes.push({ tier: "light", model: fallback.model, source: "default" });
+      if (!hasDeep) lanes.push({ tier: "deep", model: fallback.model, source: "default" });
     }
+    // Why a configured provider was passed over matters most when a lane had to fall back to it, or nothing was left.
+    warnings.push(...fallback.notes);
   }
-  if (lanes.length === 0) return null;
-  return createRouter(lanes, { env, warnings });
+  if (lanes.length === 0) return { router: null, notes: warnings };
+  return { router: createRouter(lanes, { env, warnings }), notes: warnings };
 }

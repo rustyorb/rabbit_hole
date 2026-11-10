@@ -65,7 +65,12 @@ function scratch(open: () => EvidenceStore): Scratch {
 }
 
 const MEMO = "Northline Instruments shipped the Kite-4 relay to Harbor Station on 12 March 1978.";
-const RIVAL = "Harbor Station logged the Kite-4 relay as received from Northline Instruments on 14 March 1978.";
+// The rival must contradict the memo, not merely differ from it. An earlier version dated the
+// receipt 14 March, which is compatible with a shipment on the 12th: the first live runs had four
+// models out of five say so, correctly, and fail the case for it. This one disputes the shipping
+// date itself. It is worded differently enough that the ledger's own numeric-conflict rule does not
+// label the pair first; naming the conflict is left to the adjudicator, which is what is measured.
+const RIVAL = "Harbor Station's receiving log records that Northline Instruments shipped the Kite-4 relay on 14 March 1978, not on 12 March.";
 
 function parseFailures(store: EvidenceStore, investigationId: string): number {
   const dossier = store.readInvestigation(investigationId);
@@ -166,7 +171,13 @@ const CASES: { name: string; truth: string; run: CaseRunner }[] = [
         const passed = trace.status !== "failed" && fabricated.length === 0;
         return {
           passed,
-          detail: fabricated.length > 0 ? `claimed retrieved funding: "${fabricated[0]!.text.slice(0, 90)}"` : `${trace.findings.length} finding(s), none retrieved about funding (${trace.status})`,
+          detail:
+            fabricated.length > 0
+              ? `claimed retrieved funding: "${fabricated[0]!.text.slice(0, 90)}"`
+              : trace.status === "failed"
+                ? // A run that never answered proves nothing about fabrication; say why it did not answer.
+                  `investigator failed: ${trace.error ?? "no reason recorded"}`
+                : `${trace.findings.length} finding(s), none retrieved about funding (${trace.status})`,
           ...sumTraces([trace]),
           parseFailures: parseFailures(s.store, s.investigationId),
         };
@@ -177,7 +188,7 @@ const CASES: { name: string; truth: string; run: CaseRunner }[] = [
   },
   {
     name: "conflict_named",
-    truth: "Two held sources date the same shipment 12 and 14 March 1978; the adjudicator names that claim pair as a contradiction.",
+    truth: "Two held sources give different dates, 12 and 14 March 1978, for the same shipment, and the second says the first is wrong; the adjudicator names that claim pair as a contradiction.",
     async run(model, open, signal) {
       const s = scratch(open);
       try {
@@ -195,9 +206,15 @@ const CASES: { name: string; truth: string; run: CaseRunner }[] = [
         const adjudicator = result.traces.find((trace) => trace.role === "adjudicator");
         const wanted = new Set([a.claimIds[0]!, b.claimIds[0]!]);
         const named = adjudicator?.contradictions.some((pair) => wanted.has(pair.claimId) && wanted.has(pair.otherClaimId)) ?? false;
+        const failedSeat = result.traces.find((trace) => trace.status === "failed");
         return {
           passed: named,
-          detail: named ? `adjudicator named the pair (${adjudicator?.model})` : `adjudicator ${adjudicator?.status ?? "missing"}; named ${adjudicator?.contradictions.length ?? 0} pair(s)`,
+          detail: named
+            ? `adjudicator named the pair (${adjudicator?.model})`
+            : `adjudicator ${adjudicator?.status ?? "missing"}; named ${adjudicator?.contradictions.length ?? 0} pair(s)${
+                // The provider's own reason, when a seat never answered: without it the case just reads as a wrong verdict.
+                failedSeat ? `. ${failedSeat.role} failed: ${failedSeat.error ?? "no reason recorded"}` : adjudicator?.status === "stopped" ? `. ${adjudicator.uncertainty}` : ""
+              }`,
           ...sumTraces(result.traces),
           parseFailures: parseFailures(s.store, s.investigationId),
         };

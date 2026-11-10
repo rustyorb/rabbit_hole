@@ -140,11 +140,22 @@ export type GraphEdge = {
   kind: string;
 };
 
+/** A record taken out of view by a tombstone that has not been restored. */
+export type Tombstone = {
+  targetId: string;
+  targetKind: "artifact" | "claim" | "entity";
+  label: string;
+  recordedAt: string;
+  /** For an artifact: what was read from it and left the view with it. */
+  hides: { claims: number; entities: number };
+};
+
 export type Dossier = {
   investigation: Investigation;
   artifacts: Artifact[];
   entities: Entity[];
   claims: Claim[];
+  tombstones: Tombstone[];
   operations: Operation[];
   hypotheses: Hypothesis[];
   watches: WatchTarget[];

@@ -29,6 +29,7 @@ import type {
   SearchFilter,
   SearchHit,
   StoredEvent,
+  Tombstone,
   WatchTarget,
 } from "./types.js";
 
@@ -49,6 +50,10 @@ type Fold = {
   campaigns: AgentCampaign[];
   contradictions: { id: string; investigationId: string; claimId: string; otherClaimId: string }[];
   hidden: Set<string>;
+  /** Tombstones in force, by target. A restore removes the entry; a later tombstone puts it back. */
+  tombstoneMarks: Map<string, { investigationId: string; targetKind: Tombstone["targetKind"]; recordedAt: string }>;
+  /** The same tombstones with what they hid, resolved while the hidden records are still in the fold. */
+  tombstones: (Tombstone & { investigationId: string })[];
   merges: MergeState[];
 };
 
@@ -75,12 +80,32 @@ export function project(events: StoredEvent[], asOf?: AsOf): Fold {
     campaigns: [],
     contradictions: [],
     hidden: new Set(),
+    tombstoneMarks: new Map(),
+    tombstones: [],
     merges: [],
   };
 
   for (const event of events) {
     if (!visibleAt(event, asOf)) continue;
     apply(fold, event);
+  }
+
+  // What each tombstone hid is named here, before the hidden records leave the fold.
+  for (const [targetId, mark] of fold.tombstoneMarks) {
+    const artifact = fold.artifacts.get(targetId);
+    const claim = fold.claims.get(targetId);
+    const entity = fold.entities.get(targetId);
+    const readFrom = (item: { artifactId: string }) => item.artifactId === targetId;
+    fold.tombstones.push({
+      targetId,
+      targetKind: mark.targetKind,
+      investigationId: mark.investigationId,
+      label: artifact?.title ?? (claim ? clip(claim.text, 200) : undefined) ?? entity?.name ?? targetId,
+      recordedAt: mark.recordedAt,
+      hides: artifact
+        ? { claims: [...fold.claims.values()].filter(readFrom).length, entities: [...fold.entities.values()].filter(readFrom).length }
+        : { claims: 0, entities: 0 },
+    });
   }
 
   // A tombstoned artifact takes what was read from it out of view too: a claim or entity cannot
@@ -215,6 +240,7 @@ export function dossierFrom(events: StoredEvent[], investigationId: string, asOf
     artifacts,
     entities,
     claims,
+    tombstones: fold.tombstones.filter((item) => item.investigationId === investigationId).map(({ investigationId: _owner, ...tombstone }) => tombstone),
     relationships,
     operations,
     hypotheses: fold.hypotheses.filter((item) => item.investigationId === investigationId),
@@ -680,12 +706,21 @@ function apply(fold: Fold, event: StoredEvent): void {
     }
     case "record.tombstoned": {
       const targetId = stringField(payload, "targetId");
-      if (targetId) fold.hidden.add(targetId);
+      if (!targetId) return;
+      fold.hidden.add(targetId);
+      const kind = payload["targetKind"];
+      fold.tombstoneMarks.set(targetId, {
+        investigationId: stringField(payload, "investigationId"),
+        targetKind: kind === "claim" || kind === "entity" ? kind : "artifact",
+        recordedAt: event.recordedAt,
+      });
       return;
     }
     case "record.restored": {
       const targetId = stringField(payload, "targetId");
-      if (targetId) fold.hidden.delete(targetId);
+      if (!targetId) return;
+      fold.hidden.delete(targetId);
+      fold.tombstoneMarks.delete(targetId);
       return;
     }
     case "identity.merged": {
