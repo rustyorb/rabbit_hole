@@ -42,8 +42,8 @@ const model=state=>state.settings?.provider!=='none'&&state.settings?.model||'';
 
 export function initGuide(getState){
   const root=document.createElement('div');root.id='guide';
-  root.innerHTML=`<button type="button" class="guide-call" data-guide="call">Ask the rabbit</button><div class="guide-ring" hidden></div><div class="guide-unit" hidden><button type="button" class="guide-rabbit" data-guide="home" aria-label="Send the rabbit back to the logo"><img src="/assets/rabbit-hole-wordmark-bunny.svg" alt="" width="${BUNNY_W}" height="${BUNNY_H}"></button><section class="guide-card" role="dialog" aria-label="The rabbit guide"></section></div>`;
-  // Straight after the skip link, so "Ask the rabbit" is the second stop for the Tab key.
+  root.innerHTML=`<div class="guide-ring" hidden></div><div class="guide-unit" hidden><button type="button" class="guide-rabbit" data-guide="home" aria-label="Send the rabbit back to the logo"><img src="/assets/rabbit-hole-wordmark-bunny.svg" alt="" width="${BUNNY_W}" height="${BUNNY_H}"></button><section class="guide-card" role="dialog" aria-label="The rabbit guide"></section></div>`;
+  // Straight after the skip link, so his card is early in the Tab order while he is out.
   document.querySelector('.skip-link').after(root);
   const ring=root.querySelector('.guide-ring'),unit=root.querySelector('.guide-unit'),bunny=unit.querySelector('img'),card=unit.querySelector('.guide-card');
   let mode='logo',target=null,stance=null,pos=null,flight=null,arc=null,idle=null,serial=0,steps=[],step=0,log=[],waiting=false,byeTimer=0,route=location.hash;
@@ -151,13 +151,12 @@ export function initGuide(getState){
   function goHome(){
     if(!out())return;
     ++serial;clearTimeout(byeTimer);stopThinking();
-    // "Ask the rabbit" shows only while it has focus, so focus goes back to it for someone on the
-    // keyboard and is simply dropped for someone on the mouse, who would see it sit on the wordmark.
+    // Someone on the keyboard gets focus back on "Ask the rabbit" in the top bar.
     const held=root.contains(document.activeElement);
     mode='logo';target=null;card.classList.remove('open');ring.hidden=true;
     const settle=()=>{
       unit.hidden=true;document.body.classList.remove('guide-out');
-      if(held&&keys)root.querySelector('.guide-call').focus({preventScroll:true});
+      if(held&&keys)document.querySelector('.site-header [data-guide=call]')?.focus({preventScroll:true});
       else if(root.contains(document.activeElement))document.activeElement.blur();
     };
     const end=logoPlace();
@@ -220,10 +219,10 @@ export function initGuide(getState){
   // The logo bunny is inside the wordmark link, so its click is taken before the link's.
   document.addEventListener('click',e=>{
     if(e.target.closest?.('.wordmark-bunny')){e.preventDefault();e.stopPropagation();if(out())goHome();else chat();return;}
-    const el=e.target.closest?.('#guide [data-guide],#guide [data-guide-ask]');if(!el)return;
+    const el=e.target.closest?.('[data-guide],#guide [data-guide-ask]');if(!el)return;
     if(el.dataset.guideAsk){ask(el.dataset.guideAsk);return;}
     const action=el.dataset.guide;
-    if(action==='call')chat();
+    if(action==='call'){if(out())goHome();else chat();}
     else if(action==='home')goHome();
     else if(action==='tour')tour();
     else if(action==='next'){if(step<steps.length-1){step++;showStep();}else bye('That is the lot. If you ever need me, I will be up there in the logo. Just click on me.');}
