@@ -1,6 +1,6 @@
 import {esc,icon,button,badge,date,label,short,empty,jsonView} from './ui.js';
 
-const TOKEN=/[\p{L}\p{N}]+(?:[-.,:/'’][\p{L}\p{N}]+)*/gu;
+const TOKEN=/(?:(?<![\p{L}\p{N}])[-−](?=\p{Nd}))?[\p{L}\p{N}]+(?:[-.,:/'’][\p{L}\p{N}]+)*/gu;
 // Marks the numbers a conflict turns on. Tokens are counted the way rabbit/conflicts.py counts them.
 function markNumbers(statement,positions){
   let out='',last=0,n=-1;

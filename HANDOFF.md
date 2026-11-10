@@ -5,7 +5,7 @@ Last updated 2026-11-09, late evening. Read `CLAUDE.md` first for how the repo i
 ## State
 
 - **`main` is ahead of the copy that runs day to day.** The Windows workbench in this repo has a flow pass and a round of review fixes that the live copy at `P:\rabbit_hole` does not have. Replacing its files and restarting its server is waiting on the owner's go; nothing there was touched.
-- **Windows workbench** (`windows-workbench/`): 49 tests pass. Driven in a browser at desktop and phone widths on a scratch data folder.
+- **Windows workbench** (`windows-workbench/`): 51 tests pass. Driven in a browser at desktop and phone widths on a scratch data folder.
 - **TypeScript edition** (repo root): 158 tests pass, typecheck and build are clean. Sixteen fixes from a code review are in. Checked live through the workbench on `127.0.0.1:5173`: create, drop, and a cross-origin request refused.
 - **README**: rewritten in the house style; every image comes from `docs/readme/capture.py`.
 - **Overview gate**: 71.4% against the 85% bar in `docs/OVERVIEW_PROGRESS.md`. Nothing in this pass moved that score; it measures the TypeScript edition's capabilities, and this pass fixed defects and worked on the Windows edition.
@@ -58,7 +58,7 @@ Repository:
 ```powershell
 # Windows workbench
 cd windows-workbench
-python -X utf8 -m unittest discover -s tests      # 49 tests
+python -X utf8 -m unittest discover -s tests      # 51 tests
 python -X utf8 app.py --port 4793 --data-dir data  # a scratch copy; the live one is on 4783
 ```
 

@@ -12,7 +12,7 @@ import hashlib
 import re
 
 RULE = "Same sentence, different number or date"
-_TOKEN = re.compile(r"[^\W_]+(?:[-.,:/'’][^\W_]+)*")
+_TOKEN = re.compile(r"(?:(?<![^\W_])[-−](?=\d))?[^\W_]+(?:[-.,:/'’][^\W_]+)*")
 _HAS_LETTER = re.compile(r"[^\W\d_]")
 
 

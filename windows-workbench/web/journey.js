@@ -15,7 +15,7 @@ const plural=(n,word)=>`${n} ${word}${n===1?'':'s'}`;
 const day=value=>new Intl.DateTimeFormat(undefined,{dateStyle:'medium'}).format(new Date(value));
 
 export function homeView(state){
-  const summaries=state.summaries||{},changed=i=>summaries[i.id]?.last_activity||i.updated_at;
+  const summaries=state.summaries||{},changed=i=>{const records=summaries[i.id]?.last_activity||'';return records>i.updated_at?records:i.updated_at;};
   const all=[...(state.investigations||[])].sort((a,b)=>Number(!!a.example)-Number(!!b.example)||changed(b).localeCompare(changed(a)));
   const sorted=all.filter(i=>i.status!=='archived'),archived=all.filter(i=>i.status==='archived');
   const holds=i=>{const c=summaries[i.id]?.counts||{};return `${c.artifact?[plural(c.artifact,'source'),c.claim?plural(c.claim,'claim'):''].filter(Boolean).join(', '):'No sources yet'}. Last changed ${day(changed(i))}.`;};
