@@ -4,15 +4,16 @@
 .site-header:not(.site-header--home) .wordmark-bunny { animation: none; }
 /* While the rabbit is out, the logo keeps the gap he left. */
 body.guide-out .wordmark-art .wordmark-bunny { visibility: hidden; }
+/* "Ask the rabbit" in the top bar: the visible way to call him. */
+.site-header nav [data-guide] img.icon { width: 24px; height: 24px; margin: 0 -4px; }
+/* On a phone the bar has no room for a fourth label, so he is the button. */
+@media (max-width: 720px) {
+  .site-header nav { gap: 12px; }
+  .site-header nav [data-guide] img.icon { display: block; }
+  .site-header nav [data-guide] span { display: none; }
+}
 
 #guide { --guide-ease: cubic-bezier(0.23, 1, 0.32, 1); }
-
-#guide .guide-call {
-  position: fixed; top: 8px; left: 8px; z-index: 61;
-  transform: translateY(-200%);
-  background: var(--accent); border-color: var(--accent); color: #090909; font-weight: 650;
-}
-#guide .guide-call:focus-visible { transform: none; }
 
 #guide .guide-ring {
   position: fixed; top: 0; left: 0; z-index: 59; pointer-events: none;
