@@ -81,6 +81,16 @@ export async function runAgent(options: {
       safeRecord(input, taskId, "agent.stop", trace.uncertainty);
       return trace;
     }
+    // Graceful stop, inside the budget: when this is the last turn the lane allows and the agent
+    // has gathered observations, the turn is spent on a forced finish so the work is reported
+    // instead of discarded. It cannot call tools on this turn.
+    const forced = input.budget.turns === input.budget.maxTurns - 1 && retrievedText.trim().length > 0;
+    if (forced) {
+      messages.push({
+        role: "user",
+        content: "Your turn budget is spent. Do not call a tool. Reply now with one finish JSON object summarizing what the tool observations showed, what you infer, and what is still open.",
+      });
+    }
     trace.turns += 1;
     input.budget.turns += 1;
     let raw = "";
@@ -94,6 +104,8 @@ export async function runAgent(options: {
     }
 
     const parsed = parseAgentAction(raw);
+    // The forced turn was the last one: a reply that is not a finish leaves nothing to continue with.
+    if (forced && (("error" in parsed) || parsed.action !== "finish")) break;
     if ("error" in parsed) {
       messages.push({ role: "assistant", content: raw });
       messages.push({
@@ -130,26 +142,7 @@ export async function runAgent(options: {
       continue;
     }
 
-    return finish(input, trace, taskId, parsed, retrievedText, null);
-  }
-
-  // Graceful stop: the lane is spent, but the agent did gather observations. One forced finish
-  // turn lets it report them instead of discarding the work. It cannot call tools here.
-  if (retrievedText.trim() && !input.budget.signal?.aborted) {
-    messages.push({
-      role: "user",
-      content: "Your turn budget is spent. Do not call a tool. Reply now with one finish JSON object summarizing what the tool observations showed, what you infer, and what is still open.",
-    });
-    try {
-      const raw = await input.model.complete({ system: roleContract(input.role), messages });
-      const parsed = parseAgentAction(raw);
-      if (!("error" in parsed) && parsed.action === "finish") {
-        trace.turns += 1;
-        return finish(input, trace, taskId, parsed, retrievedText, "Finished on a forced final turn after the budget was spent.");
-      }
-    } catch {
-      // The model failed on the grace turn; fall through to a plain stop.
-    }
+    return finish(input, trace, taskId, parsed, retrievedText, forced ? "Finished on a forced final turn as the budget ran out." : null);
   }
 
   trace.status = "stopped";

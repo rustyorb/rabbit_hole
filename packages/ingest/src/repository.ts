@@ -83,6 +83,10 @@ export function planRepository(entries: ArchiveEntry[], options?: { maxFiles?: n
     included.push({ path, bytes: entry.bytes, kind, lines: countLines(entry.bytes), language: codeLanguage(name) });
   }
 
+  return { root, included, skipped, languages: languagesOf(included), facts: manifestFacts(included), directories: [...directories].sort() };
+}
+
+function languagesOf(included: RepositoryFile[]): RepositoryPlan["languages"] {
   const byLanguage = new Map<string, { files: number; lines: number }>();
   for (const file of included) {
     if (!file.language) continue;
@@ -91,9 +95,19 @@ export function planRepository(entries: ArchiveEntry[], options?: { maxFiles?: n
     current.lines += file.lines;
     byLanguage.set(file.language, current);
   }
-  const languages = [...byLanguage.entries()].map(([language, counts]) => ({ language, ...counts })).sort((a, b) => b.files - a.files || a.language.localeCompare(b.language));
+  return [...byLanguage.entries()].map(([language, counts]) => ({ language, ...counts })).sort((a, b) => b.files - a.files || a.language.localeCompare(b.language));
+}
 
-  return { root, included, skipped, languages, facts: manifestFacts(included), directories: [...directories].sort() };
+/**
+ * The plan as it turned out: files the ledger refused move from included to skipped with the
+ * reason, and the language counts and manifest facts are recomputed, so a manifest built from the
+ * result states only what was actually filed.
+ */
+export function planAsFiled(plan: RepositoryPlan, refused: { path: string; reason: string }[]): RepositoryPlan {
+  if (refused.length === 0) return plan;
+  const gone = new Set(refused.map((item) => item.path));
+  const included = plan.included.filter((file) => !gone.has(file.path));
+  return { ...plan, included, skipped: [...plan.skipped, ...refused], languages: languagesOf(included), facts: manifestFacts(included) };
 }
 
 function classify(name: string): RepositoryFileKind | null {

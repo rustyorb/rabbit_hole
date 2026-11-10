@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
-import { api, type ActiveCampaign, type BurrowResult, type CompoundDropResult, type GoldenReport, type Health } from "./api";
+import { api, type ActiveCampaign, type BurrowResult, type CompoundDropResult, type DropResult, type GoldenReport, type Health } from "./api";
 
 /** Browsers expose the path inside a picked or dropped folder as webkitRelativePath; a lone file has none. */
 function relativePath(file: File): string {
@@ -107,8 +107,26 @@ export function App() {
   }
 
   /**
+   * After a single drop: show the dossier and select the artifact the ledger says holds the bytes.
+   * For a duplicate that is the artifact already held, not the newest one in the list.
+   */
+  function showDrop(dropped: DropResult, label: string) {
+    setDossier(dropped.dossier);
+    setView("inspector");
+    setSelection(dropped.result.tombstoned ? null : { kind: "artifact", id: dropped.result.artifactId });
+    setStatus(
+      dropped.result.tombstoned
+        ? `${label} is already on the ledger but tombstoned. Nothing was added.`
+        : dropped.result.duplicate
+          ? `${label} is already held; nothing new was recorded. Showing the held artifact.`
+          : `Preserved ${label}. ${dropped.result.claimIds.length} claims anchored.`,
+    );
+  }
+
+  /**
    * One file is preserved as one artifact. A ZIP, or several files carrying relative paths, is a
-   * compound drop: a manifest artifact citing one artifact per readable file.
+   * compound drop: a manifest artifact citing one artifact per readable file. Several loose files
+   * are each preserved on their own.
    */
   async function preserveFiles(files: { file: File; path: string }[]) {
     if (!currentId) {
@@ -126,16 +144,22 @@ export function App() {
     try {
       if (files.length === 1 && !files[0]!.path.includes("/")) {
         const { file } = files[0]!;
-        if (/\.zip$/i.test(file.name) || file.type === "application/zip" || file.type === "application/x-zip-compressed") {
-          showCompound(await api.dropArchive(currentId, file, validFrom), file.name);
-          return;
-        }
-        const next = await api.dropFile(currentId, file, validFrom);
-        setDossier(next);
+        const dropped = await api.dropFile(currentId, file, validFrom);
+        if ("manifest" in dropped) showCompound(dropped, file.name);
+        else showDrop(dropped, file.name);
+        return;
+      }
+      if (files.every((entry) => !entry.path.includes("/"))) {
+        const loose = await api.dropFiles(currentId, files.map((entry) => entry.file), validFrom);
+        if (loose.dossier) setDossier(loose.dossier);
         setView("inspector");
-        const newest = next.artifacts[next.artifacts.length - 1];
-        if (newest) setSelection({ kind: "artifact", id: newest.id });
-        setStatus(`Preserved ${file.name}.`);
+        if (loose.files[0]) setSelection({ kind: "artifact", id: loose.files[0].artifactId });
+        const held = loose.files.filter((item) => item.duplicate).length;
+        setStatus(
+          `Preserved ${loose.files.length - held} of ${files.length} files${held ? `; ${held} already held` : ""}${
+            loose.skipped[0] ? `; ${loose.skipped.length} refused: ${loose.skipped[0].name}: ${loose.skipped[0].reason}` : ""
+          }.`,
+        );
         return;
       }
       const root = files[0]!.path.split("/")[0] || "directory";
@@ -150,19 +174,10 @@ export function App() {
       const created = await api.create("Untitled investigation");
       setInvestigations((current) => [created, ...current]);
       setCurrentId(created.id);
-      const next = await api.dropText(created.id, input);
-      setDossier(next);
-      setView("inspector");
-      setSelection(next.artifacts[0] ? { kind: "artifact", id: next.artifacts[0].id } : null);
-      setStatus(next.artifacts.length ? `Preserved ${input.title}.` : "Fragment filed.");
+      showDrop(await api.dropText(created.id, input), input.title);
       return;
     }
-    const next = await api.dropText(currentId, input);
-    setDossier(next);
-    setView("inspector");
-    const newest = next.artifacts[next.artifacts.length - 1];
-    if (newest) setSelection({ kind: "artifact", id: newest.id });
-    setStatus(`Preserved ${input.title}. ${next.claims.length} claims in the dossier.`);
+    showDrop(await api.dropText(currentId, input), input.title);
   }
 
   async function onCommand(value: string) {
@@ -415,11 +430,19 @@ export function App() {
                   .filter(Boolean);
                 api
                   .dropUrls(currentId, urls, asOf.validTime || null)
-                  .then((next) => {
-                    setDossier(next);
+                  .then((batch) => {
+                    setDossier(batch.dossier);
                     setView("inspector");
-                    setDraftUrls("");
-                    setStatus(`Preserved ${urls.length} URL snapshots.`);
+                    const first = batch.results.find((item) => item.ok);
+                    if (first?.ok) setSelection({ kind: "artifact", id: first.artifactId });
+                    // What failed stays in the box with its reason in the status line, to be corrected and retried.
+                    const failed = batch.results.flatMap((item) => (item.ok ? [] : [item]));
+                    setDraftUrls(failed.map((item) => item.url).join("\n"));
+                    setStatus(
+                      `Preserved ${batch.results.length - failed.length} of ${batch.results.length} URL snapshots.${
+                        failed[0] ? ` ${failed.length} not preserved; ${failed[0].url}: ${failed[0].message}` : ""
+                      }`,
+                    );
                   })
                   .catch((error: unknown) => setStatus(message(error)));
               }}
@@ -434,13 +457,9 @@ export function App() {
                 const url = draftUrl.trim();
                 api
                   .dropUrl(currentId, url, asOf.validTime || null)
-                  .then((next) => {
-                    setDossier(next);
-                    setView("inspector");
-                    const newest = next.artifacts[next.artifacts.length - 1];
-                    if (newest) setSelection({ kind: "artifact", id: newest.id });
+                  .then((dropped) => {
+                    showDrop(dropped, `snapshot of ${url}`);
                     setDraftUrl("");
-                    setStatus(`Preserved snapshot of ${url}.`);
                   })
                   .catch((error: unknown) => setStatus(message(error)));
               }}
@@ -1550,8 +1569,11 @@ function burrowSummary(result: BurrowResult): string {
   ].filter(Boolean);
   const measured = delta.length ? ` Ledger: +${delta.join(", +")}.` : " Ledger unchanged.";
   const triggered = result.triggered.length ? ` ${result.triggered.length} follow-up${result.triggered.length === 1 ? "" : "s"} proposed.` : "";
-  return `${result.terminated ? "Burrow terminated." : "Burrow finished."} ${branches || "no branches"}.${converged}${measured}${triggered}`;
+  return `${result.terminated ? "Burrow terminated." : "Burrow finished."} ${branches || "no branches"}.${converged}${measured}${triggered}${result.recorded === false ? NOT_RECORDED : ""}`;
 }
+
+/** The run finished, but the ledger cap was reached before its campaign record could be written. */
+const NOT_RECORDED = " The ledger cap was reached, so this run is not in the Campaigns list. Raise the cap before the next one.";
 
 function toLocalInput(iso: string): string {
   const date = new Date(iso);
@@ -2531,12 +2553,15 @@ function message(error: unknown): string {
 }
 
 function tribunalStatus(result: {
+  recorded: boolean;
   traces: { role: string; status: string }[];
   recordedContradictions: { claimId: string; otherClaimId: string }[];
 }): string {
   const roles = result.traces.map((trace) => `${trace.role}:${trace.status}`).join(", ");
   const recorded = result.recordedContradictions.length;
-  return recorded > 0
-    ? `Tribunal finished (${roles}). Adjudicator recorded ${recorded} contradiction${recorded === 1 ? "" : "s"} on the ledger.`
-    : `Tribunal finished (${roles}). No new contradiction recorded.`;
+  const outcome =
+    recorded > 0
+      ? `Tribunal finished (${roles}). Adjudicator recorded ${recorded} contradiction${recorded === 1 ? "" : "s"} on the ledger.`
+      : `Tribunal finished (${roles}). No new contradiction recorded.`;
+  return `${outcome}${result.recorded === false ? NOT_RECORDED : ""}`;
 }

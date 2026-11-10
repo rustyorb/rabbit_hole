@@ -79,6 +79,32 @@ describe("foundation provenance", () => {
     expect(store.readInvestigation(investigation.id)?.claims).toHaveLength(1);
   });
 
+  test("tombstoning an artifact hides what was read from it, and a re-drop of the same bytes files no second copy", () => {
+    const store = tempStore();
+    const investigation = store.openInvestigation("Withdrawn source");
+    const text = "Northline Instruments shipped the Kite-4 relay to Harbor Station.";
+    const filed = drop(store, investigation.id, "Memo", text);
+    store.tombstone(investigation.id, filed.artifactId, "artifact");
+    const hidden = store.readInvestigation(investigation.id)!;
+    expect(hidden.artifacts).toHaveLength(0);
+    expect(hidden.claims).toHaveLength(0);
+    expect(hidden.entities).toHaveLength(0);
+
+    const again = drop(store, investigation.id, "Memo", text);
+    expect(again).toMatchObject({ artifactId: filed.artifactId, duplicate: true, tombstoned: true });
+    const after = store.readInvestigation(investigation.id)!;
+    expect(after.artifacts).toHaveLength(0);
+    expect(after.claims).toHaveLength(0);
+    expect(after.operations[after.operations.length - 1]?.summary).toContain("tombstoned");
+    expect(store.listEvents().filter((event) => event.type === "artifact.preserved")).toHaveLength(1);
+
+    // Restoring the artifact brings its claims and entities back, once, with their own label.
+    store.restore(investigation.id, filed.artifactId);
+    const restored = store.readInvestigation(investigation.id)!;
+    expect(restored.claims.map((claim) => claim.epistemic.status)).toEqual(["source_documented"]);
+    expect(restored.entities).toHaveLength(1);
+  });
+
   test("an identity merge is reversible and leaves both entities in the log", () => {
     const store = tempStore();
     const investigation = store.openInvestigation("Aliases");
@@ -95,6 +121,29 @@ describe("foundation provenance", () => {
     store.splitIdentity(investigation.id, mergeId);
     expect(store.readInvestigation(investigation.id)?.identityCandidates).toHaveLength(1);
     expect(store.listEvents().some((event) => event.type === "identity.merged")).toBe(true);
+  });
+
+  test("a mention filed after a merge reopens the identity question until the merge covers it", () => {
+    const store = tempStore();
+    const investigation = store.openInvestigation("Late mention");
+    drop(store, investigation.id, "One memo", "One memo mentions Harbor Station in the log.");
+    drop(store, investigation.id, "Two memo", "Two memo mentions Harbor Station in the log.");
+    const first = store.readInvestigation(investigation.id)!.identityCandidates[0]!;
+    store.mergeEntities(investigation.id, first.entityIds, "Harbor Station");
+    expect(store.readInvestigation(investigation.id)!.openQuestions.filter((question) => question.kind === "identity")).toHaveLength(0);
+
+    const late = drop(store, investigation.id, "Three memo", "Three memo mentions Harbor Station in the log.");
+    const reopened = store.readInvestigation(investigation.id)!;
+    expect(reopened.identityCandidates).toHaveLength(1);
+    expect(reopened.identityCandidates[0]!.entityIds).toEqual([...first.entityIds, late.entityIds[0]]);
+    const question = reopened.openQuestions.find((item) => item.kind === "identity")!;
+    expect(question.text).toBe("Harbor Station appears in 3 fragments; 1 mention is outside the recorded merge.");
+    expect(question.subjectId).toBe(late.entityIds[0]);
+
+    store.mergeEntities(investigation.id, reopened.identityCandidates[0]!.entityIds, "Harbor Station");
+    const settled = store.readInvestigation(investigation.id)!;
+    expect(settled.identityCandidates).toHaveLength(0);
+    expect(settled.openQuestions.filter((item) => item.kind === "identity")).toHaveLength(0);
   });
 
   test("the weaker side of a contradiction is contradicted", () => {
@@ -156,6 +205,31 @@ describe("foundation provenance", () => {
     const after = store.readInvestigation(investigation.id)!;
     expect(after.openQuestions.filter((question) => question.kind === "missing_source")).toHaveLength(0);
     expect(after.artifacts.find((artifact) => artifact.title === "kite4-notice")?.acquiredBy).toBe("frontier");
+  });
+
+  test("a cited URL keeps the case of its path; only the host is folded", () => {
+    const store = tempStore();
+    const investigation = store.openInvestigation("Case");
+    drop(store, investigation.id, "Reference", "The report is at http://Example.org/Reports/Q3-Final.html.");
+    const target = "http://example.org/Reports/Q3-Final.html";
+    expect(store.readInvestigation(investigation.id)!.opportunities.find((item) => item.kind === "missing_source")?.target).toBe(target);
+    const hold = (sourceUrl: string) =>
+      store.ingestDocument({
+        investigationId: investigation.id,
+        title: sourceUrl,
+        mediaType: "text/plain",
+        filename: null,
+        bytes: Buffer.from(sourceUrl),
+        text: null,
+        validFrom: null,
+        extraction: { claims: [], entities: [], mentions: [] },
+        sourceUrl,
+      });
+    // A different path case is a different page; the same page under another host spelling closes the question.
+    hold("http://example.org/reports/q3-final.html");
+    expect(store.readInvestigation(investigation.id)!.openQuestions.filter((question) => question.kind === "missing_source").map((question) => question.target)).toEqual([target]);
+    hold("http://EXAMPLE.org/Reports/Q3-Final.html");
+    expect(store.readInvestigation(investigation.id)!.openQuestions.filter((question) => question.kind === "missing_source")).toHaveLength(0);
   });
 
   test("raising the budget is an appended event and unblocks the ledger", () => {
@@ -302,6 +376,31 @@ describe("foundation provenance", () => {
     expect(dossier?.watches.length).toBe(claimId ? 1 : 0);
   });
 
+  test("a watch whose subject is tombstoned is not ranked as work until the subject is restored", () => {
+    const store = tempStore();
+    const investigation = store.openInvestigation("Stale watch");
+    const filed = drop(store, investigation.id, "Memo", "Northline Instruments lists Kite-4 as withdrawn in 1981.");
+    const claimId = filed.claimIds[0]!;
+    store.addWatch({ investigationId: investigation.id, subjectId: claimId });
+    const watchOpportunities = () => store.readInvestigation(investigation.id)!.opportunities.filter((item) => item.kind === "watch");
+    expect(watchOpportunities().map((item) => item.subjectId)).toEqual([claimId]);
+    store.tombstone(investigation.id, claimId, "claim");
+    expect(watchOpportunities()).toEqual([]);
+    expect(store.readInvestigation(investigation.id)!.watches).toHaveLength(1);
+    store.restore(investigation.id, claimId);
+    expect(watchOpportunities().map((item) => item.subjectId)).toEqual([claimId]);
+  });
+
+  test("the revisit interval is bounded; a schedule outside the range is refused and nothing is recorded", () => {
+    const store = tempStore();
+    const investigation = store.openInvestigation("Interval");
+    for (const intervalHours of [-5, 0, 0.5, 721, 1e15, Number.NaN]) {
+      expect(() => store.scheduleFrontier({ investigationId: investigation.id, intervalHours })).toThrow(/between 1 and 720 hours/);
+    }
+    expect(store.readInvestigation(investigation.id)!.frontierSchedule).toBeNull();
+    expect(store.scheduleFrontier({ investigationId: investigation.id, intervalHours: 1 }).nextDueAt).toBeTruthy();
+  });
+
   test("frontier schedule is projected on the dossier", () => {
     const store = tempStore();
     const investigation = store.openInvestigation("Watch");
@@ -333,5 +432,17 @@ describe("foundation provenance", () => {
     expect(exported.events.some((event) => event.type === "artifact.preserved" && event.payload["title"] === "Memo")).toBe(true);
     expect(exported.dossier.investigation.title).toBe("Export");
     expect(exported.dossier.citation.statement).toContain("No circularity detected");
+  });
+
+  test("export carries the budget raise, so the exported log explains its own cap", () => {
+    const store = tempStore();
+    const investigation = store.openInvestigation("Raised", 1);
+    const other = store.openInvestigation("Other", 1);
+    store.raiseBudget(investigation.id, 300);
+    store.raiseBudget(other.id, 9);
+    const exported = store.exportInvestigation(investigation.id);
+    const raises = exported.events.filter((event) => event.type === "investigation.budget_raised");
+    expect(raises.map((event) => event.payload["toolCallLimit"])).toEqual([300]);
+    expect(exported.dossier.investigation.toolCallLimit).toBe(300);
   });
 });

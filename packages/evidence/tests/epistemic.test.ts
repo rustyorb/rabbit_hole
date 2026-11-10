@@ -31,6 +31,19 @@ describe("classifyClaim", () => {
     expect(result.supportArtifactIds).toEqual(["a"]);
   });
 
+  test("two artifacts of one source are repetition, and a third independent source still corroborates", () => {
+    const text = "The relay used a 400 MHz link designated NLI-K4.";
+    const claims = [claim("c1", text, "a"), claim("c2", text, "b")];
+    const sourceOf = new Map([["a", "a"], ["b", "a"], ["c", "c"]]);
+    const shared = classifyClaim(claims[0]!, { claims, contradictions: [], sourceOf });
+    expect(shared.status).toBe("source_documented");
+    expect(shared.supportArtifactIds).toEqual(["a"]);
+    const withThird = [...claims, claim("c3", text, "c")];
+    const corroborated = classifyClaim(withThird[1]!, { claims: withThird, contradictions: [], sourceOf });
+    expect(corroborated.status).toBe("independently_corroborated");
+    expect(corroborated.supportArtifactIds).toEqual(["b", "c"]);
+  });
+
   test("a recorded contradiction outranks corroboration", () => {
     const text = "Kite-4 was withdrawn in 1981.";
     const claims = [claim("c1", text, "a"), claim("c2", "Kite-4 was withdrawn in 1979.", "b")];

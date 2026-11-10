@@ -106,12 +106,28 @@ export function rankTasks<T extends Pick<PlannedTask, "objective" | "done">>(tas
   return { ranked: candidates.map((item, index) => ({ ...item, rank: index + 1 })), skipped };
 }
 
-/** Turn budgets shared by gain: a 0.9 branch gets more turns than a 0.3 branch, each at least the floor. */
+/**
+ * A budget shared by gain: a 0.9 branch gets more than a 0.3 branch, and a branch that gets
+ * anything gets at least the floor. The shares never add up to more than the total: when the
+ * total cannot give every branch the floor, the lowest-gain branches get 0 and do not run.
+ */
 export function allocateTurns(total: number, gains: number[], floor = 2): number[] {
-  if (gains.length === 0) return [];
-  const sum = gains.reduce((acc, gain) => acc + gain, 0);
-  if (sum === 0) return gains.map(() => Math.max(floor, Math.floor(total / gains.length)));
-  return gains.map((gain) => Math.max(floor, Math.floor((total * gain) / sum)));
+  const shares = gains.map(() => 0);
+  const funded = floor > 0 ? Math.min(gains.length, Math.floor(total / floor)) : gains.length;
+  const chosen = gains
+    .map((gain, index) => ({ gain, index }))
+    .sort((a, b) => b.gain - a.gain || a.index - b.index)
+    .slice(0, funded);
+  const sum = chosen.reduce((acc, item) => acc + item.gain, 0);
+  for (const item of chosen) {
+    shares[item.index] = Math.max(floor, Math.floor(sum === 0 ? total / chosen.length : (total * item.gain) / sum));
+  }
+  // Lifting a small share to the floor can overshoot; the excess comes back from the largest shares.
+  for (let excess = shares.reduce((acc, share) => acc + share, 0) - total; excess > 0; excess -= 1) {
+    const largest = shares.indexOf(Math.max(...shares));
+    shares[largest] = (shares[largest] ?? 0) - 1;
+  }
+  return shares;
 }
 
 function round(value: number): number {

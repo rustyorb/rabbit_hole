@@ -384,6 +384,8 @@ export type IngestInput = {
 export type IngestResult = {
   artifactId: string;
   duplicate: boolean;
+  /** True when the duplicate is a tombstoned artifact: nothing was added and it is still out of view. */
+  tombstoned: boolean;
   claimIds: string[];
   entityIds: string[];
   operationId: string;

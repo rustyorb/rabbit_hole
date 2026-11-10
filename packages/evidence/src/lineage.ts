@@ -8,6 +8,37 @@ export type CitationReport = {
   statement: string;
 };
 
+/**
+ * Which artifacts are one source for corroboration. Artifacts linked by a citation or a
+ * supersession, or acquired from the same URL, share a lineage: a sentence repeated across them
+ * is repetition, not independent support. Returns artifact id -> group id (a member's id).
+ */
+export function sourceGroups(artifacts: { id: string; sourceKey: string | null }[], links: Citation[]): Map<string, string> {
+  const parent = new Map<string, string>();
+  for (const artifact of artifacts) parent.set(artifact.id, artifact.id);
+  const find = (id: string): string => {
+    let root = id;
+    while (parent.get(root) !== root) root = parent.get(root)!;
+    parent.set(id, root);
+    return root;
+  };
+  const union = (a: string, b: string) => {
+    if (!parent.has(a) || !parent.has(b)) return;
+    const rootA = find(a);
+    const rootB = find(b);
+    if (rootA !== rootB) parent.set(rootB, rootA);
+  };
+  for (const link of links) union(link.fromId, link.toId);
+  const firstWithKey = new Map<string, string>();
+  for (const artifact of artifacts) {
+    if (!artifact.sourceKey) continue;
+    const first = firstWithKey.get(artifact.sourceKey);
+    if (first) union(first, artifact.id);
+    else firstWithKey.set(artifact.sourceKey, artifact.id);
+  }
+  return new Map(artifacts.map((artifact) => [artifact.id, find(artifact.id)]));
+}
+
 /** Cycles are reported only across artifacts actually held. Absence of a cycle is not a claim about the outside world. */
 export function assessCitations(artifactIds: string[], cites: Citation[]): CitationReport {
   const ids = [...new Set(artifactIds)];

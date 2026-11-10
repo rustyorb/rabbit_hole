@@ -1,6 +1,6 @@
 export { extractText } from "./extract.js";
 export { extractPdfText } from "./pdf.js";
-export { assertFetchableUrl, fetchRemotePage, htmlToText, type FetchedPage } from "./fetch-url.js";
+export { assertFetchableUrl, fetchRemotePage, htmlToText, FetchUrlError, type FetchedPage } from "./fetch-url.js";
 export { extractDateMentions, type DateMention } from "./dates.js";
 export { extractGeoPoints, type GeoPoint } from "./geo.js";
 export { extractTabular, parseDelimited, detectDelimiter, type TabularResult } from "./tabular.js";
@@ -8,7 +8,7 @@ export { extractCode, codeLanguage, isCodeFilename, type CodeResult } from "./co
 export { extractStructured, looksStructured, type StructuredResult } from "./structured.js";
 export { imageMetadata, isImageFile, imageRecordText, type ImageMetadata } from "./image.js";
 export { readZip, isZipFile, normalizeArchivePath, type ArchiveEntry, type ArchiveReadResult } from "./archive.js";
-export { planRepository, repositoryManifest, manifestFacts, isBinary, type RepositoryPlan, type RepositoryFile, type RepositoryFileKind } from "./repository.js";
+export { planRepository, planAsFiled, repositoryManifest, manifestFacts, isBinary, type RepositoryPlan, type RepositoryFile, type RepositoryFileKind } from "./repository.js";
 export { distanceKm, clusterPoints, centroidOf, measuredPairs, formatKm } from "./spatial.js";
 export type { Located, SpatialCluster, MeasuredPair } from "./spatial.js";
 export { daysBetween, findGaps, laneBySource, laneDivergences, dateDisagreements } from "./temporal.js";

@@ -1,20 +1,21 @@
 import { mkdtempSync } from "node:fs";
+import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { openStore, type EvidenceStore } from "@rabbit-hole/evidence";
-import { createApp } from "../src/app.js";
+import { createApp, type UrlDropResult } from "../src/app.js";
 
 const open: EvidenceStore[] = [];
 
-function app() {
+function app(options?: Parameters<typeof createApp>[1]) {
   const dir = mkdtempSync(path.join(tmpdir(), "rh-server-"));
   const store = openStore({
     dbPath: path.join(dir, "ledger.sqlite"),
     blobDir: path.join(dir, "blobs"),
   });
   open.push(store);
-  return createApp(store);
+  return createApp(store, options);
 }
 
 afterEach(() => {
@@ -183,5 +184,167 @@ describe("ledger api", () => {
     const application = app();
     const response = await application.request("/api/investigations/missing");
     expect(response.status).toBe(404);
+  });
+
+  test("the ledger answers only to a local Host and to a page of that same host, and grants no CORS", async () => {
+    const application = app();
+    for (const host of ["localhost", "127.0.0.1:8787", "localhost:5173", "[::1]:8787"]) {
+      const local = await application.request(`http://${host}/api/investigations`);
+      expect(local.status, host).toBe(200);
+      expect(local.headers.get("access-control-allow-origin")).toBeNull();
+    }
+    // Another site's name pointed at this machine (DNS rebinding), with or without a port.
+    for (const host of ["attacker.example:8787", "localhost.attacker.example", "127.0.0.1.attacker.example"]) {
+      const rebound = await application.request(`http://${host}/api/investigations`);
+      expect(rebound.status, host).toBe(403);
+      expect(((await rebound.json()) as { error: string }).error).toBe("forbidden");
+    }
+    // A page from anywhere else, a sandboxed frame ("null"), and another local port are all other origins.
+    for (const origin of ["https://evil.example", "null", "http://localhost:3000"]) {
+      const foreign = await application.request("http://localhost:8787/api/investigations", { headers: { origin } });
+      expect(foreign.status, origin).toBe(403);
+    }
+    const preflight = await application.request("/api/investigations", {
+      method: "OPTIONS",
+      headers: { origin: "https://evil.example", "access-control-request-method": "POST", "access-control-request-headers": "content-type" },
+    });
+    expect(preflight.status).toBe(403);
+    expect(preflight.headers.get("access-control-allow-origin")).toBeNull();
+    // The workbench page through the dev proxy: the browser's Origin and the forwarded Host agree.
+    const proxied = await application.request("http://127.0.0.1:5173/api/investigations", {
+      method: "POST",
+      headers: { origin: "http://127.0.0.1:5173", "content-type": "application/json" },
+      body: JSON.stringify({ title: "From the workbench" }),
+    });
+    expect(proxied.status).toBe(201);
+  });
+
+  test("preserved bytes are served so they cannot run as a page: a download for documents, inline only for images", async () => {
+    const application = app();
+    const investigation = (await (await postJson(application, "/api/investigations", { title: "Blobs" })).json()) as { id: string };
+    const upload = async (file: File) => {
+      const form = new FormData();
+      form.set("file", file);
+      const response = await application.request(`/api/investigations/${investigation.id}/drop`, { method: "POST", body: form });
+      return ((await response.json()) as { result: { artifactId: string } }).result.artifactId;
+    };
+    const pageId = await upload(new File(["<html><body><script>fetch('/api/investigations')</script>A fetched page with a script in it.</body></html>"], 'Été "notice".html', { type: "text/html" }));
+    const page = await application.request(`/api/artifacts/${pageId}/content`);
+    expect(page.status).toBe(200);
+    expect(page.headers.get("content-type")).toContain("text/html");
+    expect(page.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(page.headers.get("content-security-policy")).toBe("sandbox");
+    expect(page.headers.get("content-disposition")).toBe(`attachment; filename="_t_ _notice_.html"; filename*=UTF-8''${encodeURIComponent('Été "notice".html')}`);
+    expect(await page.text()).toContain("A fetched page with a script in it.");
+
+    const png = new Uint8Array(32);
+    png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52]);
+    const imageId = await upload(new File([png], "scan.png", { type: "image/png" }));
+    const image = await application.request(`/api/artifacts/${imageId}/content`);
+    expect(image.headers.get("content-type")).toBe("image/png");
+    expect(image.headers.get("content-disposition")).toBeNull();
+    expect(image.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(image.headers.get("content-security-policy")).toBe("sandbox");
+    expect(new Uint8Array(await image.arrayBuffer())[1]).toBe(0x50);
+  });
+
+  test("a request over the body limit is refused with a 413 that states the limit", async () => {
+    const application = app({ maxBodyBytes: 2048 });
+    const investigation = (await (await postJson(application, "/api/investigations", { title: "Limits" })).json()) as { id: string };
+    const sentence = "Northline Instruments shipped the Kite-4 relay to Harbor Station. ";
+    const tooLarge = await postJson(application, `/api/investigations/${investigation.id}/drop`, { title: "Big", text: sentence.repeat(60) });
+    expect(tooLarge.status).toBe(413);
+    expect((await tooLarge.json()) as { error: string; message: string }).toEqual({
+      error: "too_large",
+      message: "The upload is larger than the 2048 bytes this ledger accepts in one request.",
+    });
+    const form = new FormData();
+    form.set("file", new File([sentence.repeat(60)], "big.txt", { type: "text/plain" }));
+    expect((await application.request(`/api/investigations/${investigation.id}/drop`, { method: "POST", body: form })).status).toBe(413);
+    const fits = await postJson(application, `/api/investigations/${investigation.id}/drop`, { title: "Small", text: sentence });
+    expect(fits.status).toBe(201);
+    const dossier = (await (await application.request(`/api/investigations/${investigation.id}`)).json()) as { artifacts: { title: string }[] };
+    expect(dossier.artifacts.map((artifact) => artifact.title)).toEqual(["Small"]);
+  });
+});
+
+describe("url drops", () => {
+  let server: Server;
+  let base = "";
+
+  beforeAll(async () => {
+    server = createServer((req, res) => {
+      if (req.url === "/notice") {
+        res.writeHead(200, { "content-type": "text/html" });
+        res.end("<html><title>Kite-4 notice</title><body><p>Northline Instruments withdrew Kite-4 in 1981.</p></body></html>");
+        return;
+      }
+      if (req.url === "/moved") {
+        res.writeHead(302, { location: "/notice" });
+        res.end();
+        return;
+      }
+      res.writeHead(500);
+      res.end("upstream fell over");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    base = typeof address === "object" && address ? `http://127.0.0.1:${address.port}` : "";
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  test("a refused URL is a 400 and a failed fetch is a 502, each with the real reason", async () => {
+    const strict = app();
+    const strictId = ((await (await postJson(strict, "/api/investigations", { title: "Strict" })).json()) as { id: string }).id;
+    const blocked = await postJson(strict, `/api/investigations/${strictId}/drop`, { url: `${base}/notice` });
+    expect(blocked.status).toBe(400);
+    expect((await blocked.json()) as { error: string; message: string }).toEqual({
+      error: "bad_request",
+      message: "Private or local URLs are blocked. Set RABBIT_FETCH_ALLOW_PRIVATE=1 to override.",
+    });
+    const invalid = await postJson(strict, `/api/investigations/${strictId}/drop`, { url: "not a url" });
+    expect(invalid.status).toBe(400);
+    expect(((await invalid.json()) as { message: string }).message).toBe("URL is not valid.");
+
+    const local = app({ toolOptions: { allowPrivateFetch: true } });
+    const localId = ((await (await postJson(local, "/api/investigations", { title: "Local" })).json()) as { id: string }).id;
+    const failed = await postJson(local, `/api/investigations/${localId}/drop`, { url: `${base}/broken` });
+    expect(failed.status).toBe(502);
+    expect((await failed.json()) as { error: string; message: string }).toEqual({ error: "fetch_failed", message: "Fetch failed (500)." });
+    // A redirect is followed hop by hop and the artifact records where the page was actually read.
+    const moved = await postJson(local, `/api/investigations/${localId}/drop`, { url: `${base}/moved` });
+    expect(moved.status).toBe(201);
+    const body = (await moved.json()) as { result: { artifactId: string }; dossier: { artifacts: { id: string; sourceUrl: string | null }[] } };
+    expect(body.dossier.artifacts.find((artifact) => artifact.id === body.result.artifactId)?.sourceUrl).toBe(`${base}/notice`);
+  });
+
+  test("a URL batch keeps what it could preserve and reports every URL", async () => {
+    const application = app({ toolOptions: { allowPrivateFetch: true } });
+    const id = ((await (await postJson(application, "/api/investigations", { title: "Batch" })).json()) as { id: string }).id;
+    const mixed = await postJson(application, `/api/investigations/${id}/drop`, { urls: [`${base}/notice`, "ftp://example.org/file", `${base}/broken`] });
+    expect(mixed.status).toBe(201);
+    const body = (await mixed.json()) as { results: UrlDropResult[]; dossier: { artifacts: { id: string }[] } };
+    expect(body.results.map((item) => [item.url, item.ok, item.ok ? "" : item.error])).toEqual([
+      [`${base}/notice`, true, ""],
+      ["ftp://example.org/file", false, "bad_request"],
+      [`${base}/broken`, false, "fetch_failed"],
+    ]);
+    expect(body.results[1]).toMatchObject({ message: "Only http and https URLs can be retrieved." });
+    expect(body.dossier.artifacts.map((artifact) => artifact.id)).toEqual([body.results[0]!.ok ? body.results[0]!.artifactId : ""]);
+
+    const none = await postJson(application, `/api/investigations/${id}/drop`, { urls: ["ftp://example.org/file", `${base}/broken`] });
+    expect(none.status).toBe(502);
+    const refusal = (await none.json()) as { error: string; message: string; results: UrlDropResult[] };
+    expect(refusal.error).toBe("fetch_failed");
+    expect(refusal.message).toBe("None of the 2 URLs could be preserved. Only http and https URLs can be retrieved.");
+    expect(refusal.results).toHaveLength(2);
+
+    // Past the batch size nothing is fetched, and the response says so instead of dropping the URL silently.
+    const many = await postJson(application, `/api/investigations/${id}/drop`, { urls: Array.from({ length: 13 }, () => `${base}/notice`) });
+    const overflow = ((await many.json()) as { results: UrlDropResult[] }).results[12]!;
+    expect(overflow).toMatchObject({ ok: false, message: "Not fetched: a batch takes at most 12 URLs." });
   });
 });

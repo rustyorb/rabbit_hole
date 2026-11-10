@@ -21,6 +21,8 @@ Scored against `rabbithole_project_overview.md`. Update when capabilities land.
 
 ## Live verification log
 
+- 2026-11-09 22:01 — Review fixes, no score change (defects, not capabilities). 158 tests. Live through the workbench at `127.0.0.1:5173` with the new Host and Origin rule and the proxy in object form: health 200, investigation created, text drop gave 2 claims, a cross-origin request to `:8787` was refused by the browser for want of a CORS grant. No model was connected, so the agent changes (hard turn and tool caps, Frontier fetch policy) are verified by scripted tests only.
+
 - 2026-11-09 02:41 — Router + golden set. Ollama `llama3.2:3b` failed every completion (`cudaMalloc failed: out of memory`; host commit charge nearly exhausted, ~1.8 GB free virtual). Before: `/api/health` said reachable because `/api/tags` answered. After: the golden report carries the provider's reason verbatim, and health marks both lanes `down` with "Last completion at 07:41:00 failed: …". Golden set on a working lane is still to be measured live.
 
 - 2026-11-09 — Ollama `llama3.2:3b`. Root cause of "nothing works": `OLLAMA_HOST=127.0.0.1:11434` (no scheme) broke every model call; health reported green anyway. Fixed, health now probes. Burrow: planner → investigator, 6 tool calls, 3 hypotheses. Tribunal: 4 roles complete in 11s, adjudicator-named contradiction recorded, claim relabeled `contested`.
