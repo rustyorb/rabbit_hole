@@ -14,3 +14,10 @@
 - Brand orange is `#F15A24`, taken from the user's SVG. Dark wordmark lettering is white `#FFFFFF`. Light wordmark lettering is black. Interface text uses warm white `#F8F5EF`. Outfit remains the interface font.
 - The wordmark has a tight transparent 568.49 × 99.27 viewBox. Add layout padding rather than negative offsets or built-in image padding. Keep it at least 230px wide in the app header.
 - Keep the app, brand guide, CSS/JSON tokens, and current screenshots aligned. `docs/BRAND.md` defines the approved identity; `web/brand-kit/` is the handoff source. Older concepts are historical layout references, not current logo assets.
+
+# The rabbit guide
+
+- The wordmark bunny is the in-app guide (`web/guide.js`, `web/guide.css`, `rabbit/guide.py`). It lives on `<body>`, outside `#app`, because `#app` is redrawn whole.
+- Every place it can stand is a row in the `spots` table in `web/guide.js`: a selector, a label for the model, and optional walkthrough words. When a control is added, renamed or moved, update its row.
+- A model may only name a place the page listed; `rabbit/guide.py` drops anything else. Keep that check.
+- The first-visit offer is remembered in `localStorage` as `rh-guide-met`; `docs/readme/capture.py` sets it so README images show the screens without the guide.

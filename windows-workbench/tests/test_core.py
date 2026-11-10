@@ -1208,5 +1208,34 @@ class CoreTests(unittest.TestCase):
         self.assertIn("Capacity\t2,453 passengers",text)
 
 
+    def test_the_rabbit_guide_only_points_at_places_the_page_listed(self):
+        application=Application(self.temp.name,example=False);self.engine=application.engine
+        spots=[{"id":"add-files","label":"Add files instead"},{"id":"settings","label":"Settings"}]
+        ask=lambda **more:application.post("/api/guide",{"question":"Where do my PDFs go?","screen":"Home","spots":spots,**more})
+        with self.assertRaisesRegex(ValueError,"Choose a model in Settings"):
+            ask()
+        self.store.save_settings({"provider":"ollama","model":"guide-test"})
+        sent=[]
+        def reply(output,raw=""):
+            def chat(provider,system,content):
+                sent.append((system,json.loads(content)));return {"output":output,"raw":raw,"usage":{},"model":"guide-test","truncated":False}
+            return patch.object(Provider,"chat",chat)
+        with reply({"say":" Press Add files instead. ","spot":"add-files"}):
+            self.assertEqual({"say":"Press Add files instead.","spot":"add-files","model":"guide-test"},ask(investigation_id=self.i["id"],history=[{"who":"you","said":"hi"}]))
+        system,request=sent[-1]
+        self.assertIn("Never invent an id",system)
+        self.assertEqual(spots,request["places_on_this_screen"])
+        self.assertEqual("Test inquiry",request["investigation"]["title"])
+        self.assertEqual([{"who":"you","said":"hi"}],request["earlier_in_this_chat"])
+        # A place the page did not list is dropped, so the rabbit is never sent to something that is not there.
+        with reply({"say":"Try the vault.","spot":"vault"}):
+            self.assertEqual(("Try the vault.",None),tuple(ask()[k] for k in ("say","spot")))
+        # A model that answers in plain words is still heard.
+        with reply({"analysis":"Just words.","format_warning":"x"},"Just words."):
+            self.assertEqual(("Just words.",None),tuple(ask()[k] for k in ("say","spot")))
+        with self.assertRaisesRegex(ValueError,"Ask the rabbit something"):
+            application.post("/api/guide",{"question":"  ","spots":spots})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

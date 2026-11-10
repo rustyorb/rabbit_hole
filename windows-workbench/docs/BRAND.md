@@ -34,6 +34,10 @@ App header widths: 280px desktop, 240px at narrower desktop sizes, 230px tablet,
 
 Use the dark variant on dark surfaces and the light variant on light surfaces. Do not stretch, recolor the orange independently, add effects, clip the ears, or substitute typed lettering. These rules apply until the user requests a brand revision.
 
+## The bunny as guide
+
+The wordmark is drawn in every header as two layers cut from the dark master: `rabbit-hole-wordmark-lettering.svg` and `rabbit-hole-wordmark-bunny.svg`. Together they are pixel-for-pixel the approved mark. The bunny hops in place on the home header only. When the guide is called, that same bunny layer leaves the wordmark (which keeps its gap), grows to about 60px wide while it is out, and returns to its exact place. The guide uses the original bunny path unchanged: no new poses, no recolouring. `web/guide.js` and `web/guide.css` hold the behaviour.
+
 ## Handoff
 
 `web/brand-kit/index.html` is the browsable offline guide. `web/brand-kit/README.md` describes files and usage. `web/brand-kit/tokens/` contains CSS and JSON specifications. `work/package-brand-kit.py` builds edition 03 with the approved assets, refreshed screenshots, font license, and checksum manifest. Earlier kits are historical editions.
