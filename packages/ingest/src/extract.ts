@@ -28,17 +28,39 @@ export function extractText(input: string): Extraction {
   return { claims, entities, mentions };
 }
 
+/**
+ * Sentences end at `.`, `!`, `?`, or a line break. A period between two digits (34.0522,
+ * version 2.1, 3.5 km) is part of a number, not a boundary, and a period followed directly by
+ * a letter (`v1.beta`, `example.com`) is not one either.
+ */
 function findClaims(input: string): Span[] {
   const spans: Span[] = [];
-  const pattern = /[^.!?\n]+(?:[.!?]+|(?=\n|$))/g;
-  for (const match of input.matchAll(pattern)) {
-    const raw = match[0];
+  let start = 0;
+  const flush = (end: number) => {
+    const raw = input.slice(start, end);
     const lead = raw.length - raw.trimStart().length;
     const trimmed = raw.trim();
-    if (!trimmed) continue;
-    const start = (match.index ?? 0) + lead;
-    spans.push({ text: trimmed, start, end: start + trimmed.length });
+    if (trimmed) spans.push({ text: trimmed, start: start + lead, end: start + lead + trimmed.length });
+    start = end;
+  };
+  for (let index = 0; index < input.length; index += 1) {
+    const char = input[index]!;
+    if (char === "\n") {
+      flush(index);
+      start = index + 1;
+      continue;
+    }
+    if (char !== "." && char !== "!" && char !== "?") continue;
+    let end = index;
+    while (end + 1 < input.length && (input[end + 1] === "." || input[end + 1] === "!" || input[end + 1] === "?")) end += 1;
+    const previous = input[index - 1] ?? "";
+    const next = input[end + 1] ?? "";
+    if (char === "." && /\d/.test(previous) && /\d/.test(next)) continue;
+    if (char === "." && /[A-Za-z0-9]/.test(next)) continue;
+    flush(end + 1);
+    index = end;
   }
+  flush(input.length);
   return spans;
 }
 

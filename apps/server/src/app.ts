@@ -15,6 +15,7 @@ import {
   type ToolOptions,
 } from "@rabbit-hole/agents";
 import { StoreError, diffDossiers, intakeReport, type AsOf, type Dossier, type EvidenceStore, type IntakeReport } from "@rabbit-hole/evidence";
+import { discover, parseDiscovery } from "./discovery.js";
 import {
   extractCode,
   extractPdfText,
@@ -228,6 +229,31 @@ export function createApp(store: EvidenceStore, options?: { model?: ModelSource 
     if (!after) return c.json({ error: "not_found", message: "Investigation not found." }, 404);
     const empty = { ...after, graph: { nodes: [], edges: [], analytics: after.graph.analytics }, claims: [] };
     return c.json({ from, to: to ?? null, ...diffDossiers(before ?? (empty as typeof after), after) });
+  });
+
+  // Structured discovery: a free-form command (`text`) or explicit parameters, constrained by
+  // time, place, and the graph. Hits that cannot be judged against a constraint are excluded and counted.
+  app.get("/api/investigations/:id/discover", (c) => {
+    const investigationId = c.req.param("id");
+    const dossier = store.readInvestigation(investigationId, asOfFrom(c.req.query()));
+    if (!dossier) return c.json({ error: "not_found", message: "Investigation not found." }, 404);
+    const params = c.req.query();
+    const query = parseDiscovery(params["text"] ?? params["q"] ?? "");
+    if (params["before"]) query.before = params["before"];
+    if (params["after"]) query.after = params["after"];
+    if (params["status"]) query.status = params["status"];
+    if (params["kind"] === "claim" || params["kind"] === "entity" || params["kind"] === "artifact") query.kind = params["kind"];
+    if (params["semantic"] === "1" || params["semantic"] === "true") query.semantic = true;
+    if (params["secondary"] === "1" || params["secondary"] === "true") query.secondaryOnly = true;
+    if (params["entity"]) query.entities = [...(query.entities ?? []), ...params["entity"].split("|").map((item) => item.trim()).filter(Boolean)];
+    const lat = Number(params["lat"]);
+    const lon = Number(params["lon"]);
+    if (Number.isFinite(lat) && Number.isFinite(lon) && params["lat"] && params["lon"]) {
+      const km = Number(params["km"]);
+      query.near = { lat, lon, km: Number.isFinite(km) && km > 0 ? km : 25 };
+    }
+    const result = discover(dossier, query, (q, filter) => store.search(investigationId, q, asOfFrom(params), filter));
+    return c.json(result);
   });
 
   app.get("/api/investigations/:id/search", (c) => {
