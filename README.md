@@ -237,7 +237,7 @@ pnpm typecheck
 pnpm --filter @rabbit-hole/agents exec vitest run tests/router.test.ts   # one file
 ```
 
-- **Architecture and the rules of the house** are in [`CLAUDE.md`](CLAUDE.md): how the event ledger folds into a dossier, why a status can never be assigned, how the agent loop checks grounding, and how the Windows edition is laid out.
+- **How it is built.** The TypeScript edition is an append-only event ledger (`packages/evidence`): every change appends an event, and everything on screen (a claim's status, the graph, the open questions) is recomputed from that log each time it is read, which is why a status can never be typed in. `packages/ingest` turns files into anchored text with no model involved, `packages/agents` runs the one agent loop and downgrades anything an agent calls retrieved that did not appear in a tool observation, and `apps/` holds the server and the workbench. The Windows edition's layout is in [its README](windows-workbench/README.md#storage-and-portability).
 - **Models for the TypeScript edition** are chosen by environment variable.
 
   <details>
