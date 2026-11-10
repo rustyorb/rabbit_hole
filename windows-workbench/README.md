@@ -28,6 +28,8 @@ The server starts on loopback by default. Stop the terminal with Ctrl+C when sta
 
 Choose **RABBIT-HOLE (LAN)** from Start or run `start-lan.cmd` from the source folder. These start port `4783` for clients on `192.168.0.0/24`. On another device, open `http://<host-LAN-IP>:4783/`. On the original build machine that address is `http://192.168.0.250:4783/`. For another subnet, pass it explicitly with `python -X utf8 app.py --lan 192.168.1.0/24` or `RabbitHole.exe --lan 192.168.1.0/24`.
 
+The server answers only to its own names and addresses: `localhost`, this computer's name, loopback addresses, and in LAN mode addresses inside the chosen subnet. A request that arrives under any other name is refused, which stops a web page on another site from reaching the app through your browser. To reach it by another name, such as a DNS alias, add `--allow-host that-name`.
+
 LAN mode serves the same shared investigations and controls over HTTP without sign-in. Use it on a network you trust. Windows Firewall must allow the server executable on the private network. If adding an inbound rule for the installed launcher, scope it to TCP port `4783`, the selected subnet, and the bundled `app\runtime\python.exe`. Stop the current server before starting a second LAN instance on that port.
 
 To build the installer, use the [portable NSIS compiler](https://nsis.sourceforge.io/Download) and run:
@@ -49,9 +51,9 @@ python -X utf8 app.py --no-example
 
 ## Start with a question, a link, or a file
 
-The app opens on **What pulled you in?** Enter a question and choose **Start investigation**, paste a single webpage URL to retrieve it into a new investigation, or choose **Add files instead**. Existing investigations appear under **Pick up the trail**.
+The app opens on **What pulled you in?** Enter a question and choose **Start investigation**, paste a single webpage URL to retrieve it into a new investigation, or choose **Add files instead**. Existing investigations appear under **Pick up the trail**; each card says what the investigation holds and when it last changed.
 
-Every investigation opens on an **Overview** with its source material and a next action that reflects the actual research state. The four-step rail explains the path:
+Every investigation opens on an **Overview** with its source material and a next action that reflects the actual research state. The four-step rail shows the path and what the investigation already holds at each step:
 
 1. **Collect sources.** Add files, folders, pasted text, or URLs. Open a source to see its passage, provenance, and preserved original. On mobile, opening a source from the overview or research results takes you directly to its details.
 2. **Follow leads.** Choose **Start research**, enter the question and starting URLs or search, then follow progress under **Research**. Request and link-depth settings remain available. Completed runs expose **Read findings**, titled source links, and every recorded research step.
@@ -60,7 +62,11 @@ Every investigation opens on an **Overview** with its source material and a next
 
 ![Investigation overview with source material and next actions](docs/overview.jpg)
 
-**Ctrl+K / Command+K** opens global search. Graph nodes support keyboard selection, dragging, pan, and zoom. Selection persists across graph, evidence, timeline, and geographic views.
+**Sources** lists every claim with its source and filters for words, classification, and source. When the same sentence appears in two sources with a different number or date, both passages appear side by side under **Where sources disagree**, the Overview says so, and the dossier lists them.
+
+**Edit details** renames an investigation or archives it. An archived investigation leaves the home screen and its watches stop checking; nothing is deleted, and **Show archived investigations** on the home screen brings it back.
+
+Every screen has its own address, so Back, Forward, reload, and a pasted link return to the same view. **Ctrl+K / Command+K** opens global search. Graph nodes support keyboard selection, dragging, pan, and zoom. The details panel opens when a source, claim, or node is selected, and the selection persists across graph, evidence, timeline, and geographic views.
 
 ## Visual identity and branding kit
 
@@ -105,6 +111,8 @@ Discovery follows all response pages, requests Venice's full catalog, and combin
 
 Enter an API key in the local Settings form, or use the advanced field to name an existing server environment variable. On Windows, entered keys are protected using Windows DPAPI for the current account; only encrypted values are written to `data/credentials.dpapi.json`. They are never returned by the settings API or included in research archives. On other operating systems, use environment credentials. Changing the active connection does not discard the other profiles. The server process must inherit environment credentials when it starts.
 
+A saved key belongs to the server address it was saved for. The app sends it nowhere else: if you change a connection's address, Settings says which address the key belongs to and asks for it again. An environment variable named as a key source must have a name ending in `KEY` or `TOKEN`.
+
 If a new OpenAI credential is needed, ask Codex to open the secure OpenAI Platform setup flow. No credentials were created or selected during this build.
 
 For semantic search, choose an embedding model and optionally a separate embedding connection. This permits, for example, Anthropic analysis with local Ollama embeddings. Text is embedded in chunks; the document score is the highest chunk cosine similarity. Similarity is labeled as such and never creates a verified relationship. This is a small-corpus retrieval implementation, not a vector database tuned for millions of documents.
@@ -115,9 +123,9 @@ Cloud analysis transmits the bounded evidence context to the chosen provider. Mo
 
 Source URL retrieval works without an AI provider. Query-based source discovery requires a SearXNG endpoint with JSON responses enabled, such as the `/search` endpoint of an instance you operate. No public search instance is silently chosen.
 
-Research budgets count requests: search, retrieval, and model synthesis. A job may finish its request budget with leads still in its queue, which it reports explicitly. Following links is a bounded breadth-first traversal, not an intelligent relevance planner. Model synthesis runs only when a model is configured and a request remains in the budget. A Tribunal normally needs six model requests. Five reviews receive the same source context without seeing the other reviews; only the adjudicator receives their outputs.
+Research budgets count requests: search, retrieval, and model synthesis. A job may finish its request budget with leads still in its queue, which it reports explicitly. Following links is a bounded breadth-first traversal, not an intelligent relevance planner. When a model is connected, the last request of the budget is kept for its synthesis, so a run with more leads than budget still ends with an analysis. A Tribunal normally needs six model requests. A review or adjudication that fails does not use up its place in the budget, and an unfinished Tribunal can be resumed to run only what is missing. Five reviews receive the same source context without seeing the other reviews; only the adjudicator receives their outputs.
 
-Pause prevents further steps after in-flight work is saved. Restarted incomplete jobs become paused. They are not silently rerun. Watches catch up once when the app resumes; the app does not replay every missed interval. Restored archives keep watches disabled so reopening an archive does not start external activity.
+Pause prevents further steps after in-flight work is saved. Restarted incomplete jobs become paused. They are not silently rerun. Watches catch up once when the app resumes; the app does not replay every missed interval. A check that a restart interrupted is cancelled, and its watch checks again on schedule. Restored archives keep watches disabled so reopening an archive does not start external activity.
 
 ## Evidence and provenance
 
@@ -140,11 +148,13 @@ flowchart LR
 
 - A source-documented claim means the text occurs in a source. It is **not** a declaration that the assertion is true.
 - Entity extraction uses literal name patterns. Names remain unresolved candidates; spelling matches are not identity verification.
-- Graph `mentions` edges come from actual source spans. User-proposed relationships begin as hypothetical.
+- Graph `mentions` edges come from actual source spans. User-proposed relationships begin as hypothetical. A source can name hundreds of things; its neighbourhood in the graph shows the ones it mentions most, and says so.
+- A web page is read for its content. Site menus, the page banner and the page footer are left out of the extracted text and of the links research follows, and the extraction method on the source says when that happened. The original page is preserved whole, and a header or footer inside the article itself is kept.
 - Identical content at different source URLs shares a content hash but keeps separate attribution. Repeated acquisition of the same source is logged without multiplying its claim records.
 - Reclassification preserves the previous assessment. Source originals cannot be overwritten through the editing API; corrections and transcripts become linked records.
 - **Extract again** creates a linked text derivative from the preserved original. Previous findings remain in the history and evidence collection; improved extraction never rewrites original bytes.
 - Model analyses remain operation outputs. Model agreement is not promoted to independent corroboration.
+- A conflict candidate is derived from the text alone: the same sentence in two different sources, differing in a number or date. When a sentence holds several numbers, at least one must agree, so the next row of a series is not reported. It points at the pair; it does not decide which source is right.
 
 ## Storage and portability
 
@@ -155,6 +165,7 @@ rabbit_hole/
 ├── rabbit/
 │   ├── store.py               SQLite records, FTS5, history, transactions
 │   ├── intake.py              Preservation, extraction, exact anchors
+│   ├── conflicts.py           Conflict candidates derived from claim text
 │   ├── providers.py           Six named providers + custom connection
 │   ├── credentials.py         Windows account-bound credential storage
 │   ├── engine.py              Research, Tribunal, scheduler, checkpoints
@@ -179,7 +190,7 @@ node --check web/journey.js
 node --check web/views.js
 ```
 
-The regression suite covers original hashes, deduplication, exact anchors, PDF page locations, Office XML, linked transcripts, immutable evidence, re-extraction, transactional rollback, history/snapshots, search, archive integrity and reference remapping, recursive depth/request budgets, retrieval failures, pause/resume/restart, monitoring changes and reversions, six provider protocols, profile persistence, encrypted credential storage, independent Tribunal contexts, semantic embedding reuse, and local HTTP behavior.
+The regression suite covers original hashes, deduplication, exact anchors, PDF page locations, Office XML, linked transcripts, immutable evidence, re-extraction, transactional rollback, history/snapshots, search, archive integrity and reference remapping, recursive depth/request budgets, retrieval failures, pause/resume/restart, monitoring changes and reversions, six provider protocols, profile persistence, encrypted credential storage, independent Tribunal contexts, semantic embedding reuse, conflict candidates, home-screen summaries, watch suspension for archived investigations, and local HTTP behavior.
 
 Provider protocol tests use a controlled local HTTP fixture. **Real paid-provider inference, model quality, live embedding models, and a production SearXNG connection have not been verified.** The backend and model-picker results are recorded in [docs/VALIDATION.md](docs/VALIDATION.md). The new flow, live source-retrieval walkthrough, mobile checks, and concept comparison are recorded in [docs/REDESIGN-VALIDATION.md](docs/REDESIGN-VALIDATION.md).
 
@@ -189,6 +200,8 @@ Current limitations:
 - Extraction is deterministic candidate generation, not multilingual named-entity resolution or scientific claim verification. There is no automatic entity merge or contradiction adjudication.
 - The geographic view is a coordinate grid, not a basemap, historical geography service, or geospatial statistics engine.
 - The graph is intended for moderate investigations, with focused neighborhoods and progressive rendering. Thousand-node performance has not been benchmarked.
+- A retrieved source may weigh up to 512 MB and a single upload about 570 MB; larger ones are refused with a message. Links found while following a page are fetched wherever they point, including addresses on your own network.
+- Conflict candidates see verbatim sentences only. "Revenue was 4.2 million" against "revenues of 4.9 million" is not reported.
 - Research has request/depth/output-token budgets, not dollar budgets or hard wall-clock deadlines. Requests have network timeouts; a stalled provider can delay a pause until its current call ends.
 - Provider settings apply to the next run/resume; changing them does not alter a request already in progress. Context omissions and truncation are recorded with model inputs.
 - No collaboration, cloud sync, domain-specific adapters, autonomous topic planner, cross-investigation entity merging, or production-scale queue service is claimed.

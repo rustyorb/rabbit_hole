@@ -1,0 +1,65 @@
+/* Flow additions. Loaded last; uses the tokens brand.css defines and adds no new colours. */
+
+/* The details panel opens only once something has been chosen, so lists and the graph get the full width until then. */
+.workbench:not(.has-selection) { display: block; }
+.workbench:not(.has-selection) > .inspector { display: none; }
+
+/* Step rail: a filled dot means the investigation already holds something at that step. */
+.journey-rail .reached .journey-dot { background: var(--accent); border-color: var(--accent); }
+.journey-rail .active .journey-dot { box-shadow: 0 0 0 4px rgb(241 90 36 / .26); }
+.journey-holds { margin-top: -5px; font-size: 13px; line-height: 1.35; color: var(--muted); font-weight: 400; }
+
+/* Home: what each investigation holds, on the card's bottom row beside the arrow. */
+.investigation-row > small { grid-column: 1; grid-row: 3; align-self: end; justify-self: start; padding-right: 40px; font-size: 15px; line-height: 1.4; color: var(--muted); }
+.archive-toggle { margin-top: 26px; font-size: 16px; color: var(--muted); text-decoration: underline; text-underline-offset: 4px; }
+.investigation-cards.archived { margin-top: 20px; opacity: .78; }
+
+/* Overview: one line when sources disagree. */
+.overview-flag { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 22px; padding: 14px 16px; border-left: 3px solid var(--accent); background: var(--surface); font-size: 17px; }
+.overview-flag .text-button { color: var(--accent); font-size: 17px; }
+
+/* Sources: disagreeing passages side by side. */
+.conflicts { margin: 34px 0 40px; }
+.conflict { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 12px; overflow: hidden; }
+.conflict-side { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 16px 18px; border: 0; border-radius: 0; background: var(--surface); text-align: left; font-size: 15px; line-height: 1.55; font-weight: 400; }
+.conflict-side + .conflict-side { border-left: 1px solid var(--border); }
+.conflict-side:hover, .conflict-side.selected { background: var(--raised); }
+.conflict-side small { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.conflict-side mark { background: var(--accent); color: #050505; padding: 0 4px; border-radius: 3px; font-weight: 650; }
+
+/* Sources: narrow a long list of claims. */
+.claim-filter { display: grid; grid-template-columns: minmax(0, 1fr) 210px 230px; gap: 12px; margin: -6px 0 14px; }
+.claim-filter .graph-search > input { height: 44px; font-size: 15px; }
+.claim-filter select { height: 44px; margin: 0; font-size: 15px; padding-top: 8px; padding-bottom: 8px; }
+/* Each claim names its source. Wide: one line. Narrower: classification and source above the sentence. */
+.claim-row small { white-space: normal; overflow-wrap: anywhere; }
+.claim-row.selected { background: var(--surface); }
+@media (min-width: 1201px) {
+  .claim-row { grid-template-columns: 135px minmax(0, 1fr) minmax(140px, 300px) 15px; }
+  .claim-row small { text-align: right; }
+}
+@media (max-width: 1200px) {
+  .claim-row { grid-template-columns: minmax(0, 1fr) minmax(0, auto); row-gap: 8px; }
+  .claim-row .badge { grid-column: 1; grid-row: 1; }
+  .claim-row small { grid-column: 2; grid-row: 1; text-align: right; }
+  .claim-row > span:nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
+}
+.claim-tally { padding: 14px 4px 0; font-size: 14px; }
+.claim-tally .text-button { display: inline; color: var(--accent); font-size: 14px; }
+
+/* Details dialog. */
+.check-row { display: flex; flex-direction: row; align-items: center; gap: 10px; }
+.check-row input { width: 18px; height: 18px; margin: 0; padding: 0; accent-color: var(--accent); flex-shrink: 0; }
+
+@media (max-width: 950px) {
+  .claim-filter { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .claim-filter .graph-search { grid-column: 1 / -1; }
+}
+@media (max-width: 720px) {
+  .conflict { grid-template-columns: minmax(0, 1fr); }
+  .conflict-side + .conflict-side { border-left: 0; border-top: 1px solid var(--border); }
+  .claim-row { grid-template-columns: minmax(0, 1fr); }
+  .claim-row small { grid-column: 1; grid-row: 3; text-align: left; }
+  .journey-holds { font-size: 11px; margin-top: -3px; }
+  .overview-flag { font-size: 16px; }
+}

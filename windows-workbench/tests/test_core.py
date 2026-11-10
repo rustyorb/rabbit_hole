@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import io
+import ipaddress
 import json
 import os
 import tempfile
@@ -14,7 +15,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from app import Application, make_handler
+from app import Application, WorkbenchServer, make_handler
+from rabbit.conflicts import find as find_conflicts
 from rabbit.engine import Engine
 from rabbit.exporting import archive, dossier, restore
 from rabbit.intake import Intake, extract
@@ -443,6 +445,196 @@ class CoreTests(unittest.TestCase):
         count=len(FixtureHandler.calls);semantic_search(self.store,"signal")
         self.assertEqual(count+1,len(FixtureHandler.calls))
 
+    def test_conflict_candidates_need_the_same_sentence_and_a_differing_number(self):
+        ingest=lambda name,text:self.intake.ingest(self.i["id"],text.encode(),name,"text/plain")
+        ingest("log.txt","The observatory recorded the narrow-band signal for 72 seconds on 1977-08-15.\nRevenue in 2019 was 5 million dollars for the whole group.\nThe RX-7 receiver was calibrated before the survey began that night.")
+        ingest("reprint.txt","The observatory recorded the narrow-band signal for 37 seconds on 1977-08-15.\nRevenue in 2020 was 6 million dollars for the whole group.\nThe RX-9 receiver was calibrated before the survey began that night.")
+        found=find_conflicts(self.store.list(investigation_id=self.i["id"]))
+        self.assertEqual(1,len(found))  # the series (every number differs) and the model names (RX-7 / RX-9) are not conflicts
+        self.assertEqual({"72","37"},{found[0]["differences"][0]["a"],found[0]["differences"][0]["b"]})
+        self.assertEqual(1,found[0]["shared_numbers"])
+        self.assertEqual(2,len(set(found[0]["artifacts"])))
+        self.assertIn("## Possible conflicts between sources",dossier(self.store,self.i["id"]))
+        application=Application(self.temp.name,example=False);self.engine=application.engine
+        self.assertEqual(found,application.state(self.i["id"])["conflicts"])
+
+    def test_one_source_repeating_a_sentence_is_not_a_conflict(self):
+        self.source("The tower is 300 meters tall according to the first survey team.\nThe tower is 324 meters tall according to the first survey team.")
+        self.assertEqual([],find_conflicts(self.store.list(investigation_id=self.i["id"])))
+        self.assertNotIn("Possible conflicts",dossier(self.store,self.i["id"]))
+
+    def test_summaries_count_records_and_archived_investigations_stop_watching(self):
+        self.source()
+        summary=self.store.summaries()[self.i["id"]]
+        self.assertEqual(1,summary["counts"]["artifact"])
+        self.assertGreaterEqual(summary["last_activity"],self.i["created_at"])
+        engine=self.runtime()
+        watch=self.store.create("watch",self.i["id"],title="Watch",urls=[self.base+"/source"],enabled=True,interval_minutes=60,next_run="",last_run=None)
+        self.assertTrue(engine.watch_due(watch))
+        application=Application(self.temp.name,example=False)
+        application.engine.shutdown.set()
+        application.post("/api/records/"+self.i["id"],{"status":"archived"})
+        self.assertFalse(engine.watch_due(watch))
+        self.assertFalse(engine.watch_due({**watch,"enabled":False}))
+
+    def test_page_text_leaves_out_site_menus_but_keeps_the_article_header(self):
+        page=b"""<html><head><title>Signal report</title></head><body>
+          <header><a href="/login">Sign In Here</a> Main Menu Portal</header>
+          <nav><a href="/random">Random Article Link</a></nav>
+          <div role="navigation">Toggle Sidebar Panel</div>
+          <main><article><header><h1>Northstar Observatory Signal Report</h1></header>
+            <p>Mara Voss recorded the signal. Mara Voss logged it twice. See <a href="https://example.org/log">the log</a>.</p>
+            <footer>Filed by the Perseid Survey desk.</footer></article></main>
+          <footer>About This Website <a href="/terms">Terms</a></footer></body></html>"""
+        text,_,details=extract(page,"report.html","text/html")
+        for kept in ("Northstar Observatory Signal Report","Mara Voss recorded the signal","Filed by the Perseid Survey desk"):
+            self.assertIn(kept,text)
+        for left_out in ("Sign In Here","Main Menu Portal","Random Article Link","Toggle Sidebar Panel","About This Website"):
+            self.assertNotIn(left_out,text)
+        self.assertEqual(["https://example.org/log"],details["links"])
+        self.assertIn("without site menus",details["method"])
+        self.assertEqual("html",extract(b"<p>Plain page with no menus at all, only this sentence.</p>","plain.html","text/html")[2]["method"])
+        artifact=self.intake.ingest(self.i["id"],page,"report.html","text/html")
+        self.assertEqual(page,(self.store.blobs/artifact["sha256"]).read_bytes())
+        mentions={self.store.get(r["target"])["name"]:r["occurrences"] for r in self.store.list("relationship",self.i["id"]) if r["relation"]=="mentions"}
+        self.assertEqual(2,mentions["Mara Voss"])
+        self.assertEqual(1,mentions["Perseid Survey"])
+        self.assertNotIn("Main Menu Portal",mentions)
+
+    def test_a_decimal_point_does_not_end_a_sentence(self):
+        self.source("Acme Holdings reported revenue of $4.2 million for the fiscal year ended 2021, according to the annual filing. Net margin rose to 12.5% in the period, the filing says.")
+        self.assertEqual(["Acme Holdings reported revenue of $4.2 million for the fiscal year ended 2021, according to the annual filing.",
+                          "Net margin rose to 12.5% in the period, the filing says."],sorted(c["statement"] for c in self.store.list("claim")))
+        started=time.monotonic()
+        self.source("word "*40000+".x and a tail that makes this one very long line of text")
+        self.assertLess(time.monotonic()-started,5)
+
+    def test_small_extraction_details(self):
+        text,_,details=extract(b'<title>Acme quarterly results</title><svg><title>Menu</title></svg><p>The filing is at https://example.org/report.pdf. Also see https://example.org/a, which mirrors it.</p>',"page.html","text/html")
+        self.assertEqual("Acme quarterly results",details["title"])
+        self.assertEqual(["https://example.org/report.pdf","https://example.org/a"],details["links"])
+        buf=io.BytesIO()
+        with zipfile.ZipFile(buf,"w") as z:
+            z.writestr("xl/worksheets/sheet1.xml",'<worksheet xmlns="urn:test"><sheetData><row><c><f>SUM(A1:B1)</f><v>350</v></c><c t="inlineStr"><is><t>Total revenue</t></is></c></row></sheetData></worksheet>')
+        self.assertEqual("350\tTotal revenue",extract(buf.getvalue(),"book.xlsx","application/octet-stream")[0])
+        banner=extract(b"<header><h1>Council votes on the harbour plan</h1><a href='/'>Home Page Link</a></header><p>The vote was held on Tuesday evening in the main hall.</p>","news.html","text/html")[0]
+        self.assertIn("Council votes on the harbour plan",banner)
+        self.assertNotIn("Home Page Link",banner)
+        plain=self.source("Plain text that already is its own extraction, long enough to be a claim.")
+        with self.assertRaisesRegex(ValueError,"nothing new"):
+            self.intake.reextract(plain["id"])
+        self.assertFalse([r for r in self.store.list("relationship") if r["relation"]=="extracted_from"])
+        self.assertEqual("application/octet-stream",self.intake.ingest(self.i["id"],b"\x00\x01binary","blob.bin","text/html\r\nX-Injected: 1")["mime"])
+
+    def test_repeated_template_lines_are_not_conflicts(self):
+        for name in ("a.txt","b.txt","c.txt"):
+            lines=[f"Acme Holdings plc Annual Report and Accounts 2021 for members, page {n} of 40." for n in (12,13)]
+            self.intake.ingest(self.i["id"],("\n".join(lines)+f"\nIssued by the {name} desk for the members.").encode(),name,"text/plain")
+        self.assertEqual([],find_conflicts(self.store.list(investigation_id=self.i["id"])))
+
+    def test_the_change_number_moves_with_every_change(self):
+        before=self.store.pulse(self.i["id"])
+        note=self.store.create("note",self.i["id"],title="Note",body="First")
+        after=self.store.pulse(self.i["id"])
+        self.assertGreater(after,before)
+        self.store.update(note["id"],body="Second")
+        self.assertGreater(self.store.pulse(self.i["id"]),after)
+
+    def test_concurrent_updates_do_not_overwrite_each_other(self):
+        note=self.store.create("note",self.i["id"],title="Note",body="",left=0,right=0)
+        def bump(field):
+            for value in range(1,151):
+                self.store.update(note["id"],**{field:value})
+        threads=[threading.Thread(target=bump,args=(field,)) for field in ("left","right")]
+        for thread in threads:thread.start()
+        for thread in threads:thread.join()
+        final=self.store.get(note["id"])
+        self.assertEqual((150,150),(final["left"],final["right"]))
+
+    def test_a_check_interrupted_by_a_restart_does_not_hold_its_watch_back(self):
+        watch=self.store.create("watch",self.i["id"],title="Watch",urls=[self.base+"/source"],enabled=True,interval_minutes=60,next_run="9999",last_run=None)
+        stuck=self.store.create("operation",self.i["id"],title="Watch",objective="Watch",mode="monitor",status="running",options={"watch_id":watch["id"]},checkpoint={},output=[])
+        research=self.store.create("operation",self.i["id"],title="Question",objective="Question",mode="research",status="running",options={},checkpoint={},output=[])
+        watch=self.store.update(watch["id"],last_operation=stuck["id"])
+        engine=self.runtime()
+        self.assertEqual("cancelled",self.store.get(stuck["id"])["status"])
+        self.assertEqual("paused",self.store.get(research["id"])["status"])
+        self.assertTrue(engine.watch_due({**watch,"next_run":""}))
+        self.assertFalse(engine.watch_due({**watch,"next_run":"","last_operation":self.store.create("operation",self.i["id"],title="W",mode="monitor",status="running")["id"]}))
+
+    def test_tribunal_refunds_a_failed_call_and_can_be_resumed(self):
+        self.source()
+        self.store.save_settings({"provider":"lmstudio","base_url":self.base,"model":"fixture-model"})
+        engine=self.runtime()
+        real,failed=Provider.chat,[]
+        def flaky(provider,system,user):
+            if "Compare these independent reviews" in system and not failed:
+                failed.append(1)
+                raise ValueError("Request failed (HTTP 429: Too Many Requests).")
+            return real(provider,system,user)
+        with patch.object(Provider,"chat",flaky):
+            op=engine.start(self.i["id"],"tribunal","Test a possible instrumental cause",budget=6)
+            first=self.wait_operation(op["id"])
+            self.assertEqual("partial",first["status"])
+            self.assertEqual(5,len(first["output"]))
+            engine.control(op["id"],"resume")
+            done=self.wait_operation(op["id"])
+        self.assertEqual("complete",done["status"])
+        self.assertEqual(7,done["usage"]["requests"])
+        self.assertEqual(6,len(FixtureHandler.calls))
+
+    def test_research_keeps_its_last_step_for_the_model(self):
+        self.store.save_settings({"provider":"lmstudio","base_url":self.base,"model":"fixture-model"})
+        engine=self.runtime()
+        op=engine.start(self.i["id"],"research","Follow the source",budget=2,depth=0,urls=[self.base+"/one",self.base+"/two",self.base+"/three"])
+        done=self.wait_operation(op["id"])
+        self.assertEqual(1,len(self.store.list("artifact")))
+        self.assertEqual(1,len(FixtureHandler.calls))
+        self.assertTrue(done.get("analysis"))
+        self.assertEqual(2,done["usage"]["requests"])
+
+    @unittest.skipUnless(os.name=="nt","Windows credential protection")
+    def test_a_saved_key_is_sent_only_to_the_address_it_was_saved_for(self):
+        application=Application(self.temp.name,example=False);self.engine=application.engine
+        with patch("rabbit.providers.request_json",return_value={"data":[{"id":"m"}]}):
+            application.post("/api/models",{"provider":"openai","base_url":self.base,"api_key":"test-only-key","save_connection":True})
+        with patch("rabbit.providers.request_json",return_value={"data":[]}) as request:
+            with self.assertRaisesRegex(ValueError,"saved key belongs to"):
+                application.post("/api/models",{"provider":"openai","base_url":"http://elsewhere.example/v1"})
+            with self.assertRaisesRegex(ValueError,"ends in KEY or TOKEN"):
+                application.post("/api/models",{"provider":"lmstudio","base_url":self.base,"key_env":"PATH"})
+            request.assert_not_called()
+        self.assertEqual("",application.store.credentials.get("openai","http://elsewhere.example/v1"))
+        self.assertEqual("test-only-key",application.store.credentials.get("openai",self.base+"/"))
+        self.assertEqual({"openai":self.base},application.credential_state()["credential_addresses"])
+        older=json.loads(application.store.credentials.path.read_text());older["openai"]=older["openai"]["secret"]
+        application.store.credentials.path.write_text(json.dumps(older))
+        self.assertEqual(self.base,Store(self.temp.name).credentials.address("openai"))
+
+    def test_only_this_computers_own_names_are_served(self):
+        application=Application(self.temp.name,example=False);self.engine=application.engine
+        server=WorkbenchServer(0,make_handler(application),allowed_hosts=["Bench.Example"])
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        port=server.server_port
+        def status(host,post=False):
+            request=urllib.request.Request(f"http://127.0.0.1:{port}/api/"+("investigations" if post else "health"),headers={"Host":host,"Content-Type":"application/json"},data=json.dumps({"title":"From another name"}).encode() if post else None)
+            try:
+                return urllib.request.urlopen(request).status
+            except urllib.error.HTTPError as error:
+                return error.code
+        try:
+            for host in (f"127.0.0.1:{port}",f"localhost:{port}","localhost",f"bench.example:{port}"):
+                self.assertEqual(200,status(host),host)
+            for host in (f"rebind.example:{port}","10.9.0.7",""):
+                self.assertEqual(403,status(host),host)
+            self.assertEqual(403,status(f"rebind.example:{port}",post=True))
+            self.assertEqual(1,len(self.store.list("investigation")))
+            server.lan=ipaddress.ip_network("10.9.0.0/24")
+            self.assertEqual(200,status(f"10.9.0.7:{port}"))
+            self.assertEqual(403,status(f"10.8.0.7:{port}"))
+        finally:
+            server.shutdown();server.server_close()
+
     def test_local_http_api_roundtrip_and_immutable_artifacts(self):
         application=Application(self.temp.name,example=False)
         self.engine=application.engine
@@ -459,6 +651,7 @@ class CoreTests(unittest.TestCase):
                 application.post("/api/records/"+a["id"],{"text":"overwrite"})
             bootstrap=json.load(urllib.request.urlopen(base+"/api/bootstrap"))
             self.assertTrue(set(("anthropic","openai","openrouter","venice","ollama","lmstudio")).issubset(bootstrap["providers"]))
+            self.assertEqual(1,bootstrap["summaries"][self.i["id"]]["counts"]["artifact"])
         finally:
             server.shutdown();server.server_close()
 
