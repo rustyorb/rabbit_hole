@@ -7,11 +7,30 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .credentials import Credentials
-from .providers import PROVIDERS, check_key_env
+from .providers import PROVIDERS, SEARCH_PROVIDERS, check_key_env, search_kind
 
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def visible(records):
+    """Records as an investigation shows them: nothing that was retired, and nothing read from a retired source.
+
+    Retiring hides; it deletes nothing. The record, what was read from it and its history all stay in
+    the store, and bringing it back shows them again.
+    """
+    gone = {r["id"] for r in records if r.get("retired")}
+    if not gone:
+        return records
+    kept = [r for r in records if r["id"] not in gone and r.get("artifact_id") not in gone
+            and not (r["kind"] == "relationship" and (r.get("source") in gone or r.get("target") in gone))]
+    # A name that only a retired source mentioned has nothing left to stand on.
+    mentioned = {r["target"] for r in kept if r["kind"] == "relationship" and r.get("relation") == "mentions"}
+    was = {r["target"] for r in records if r["kind"] == "relationship" and r.get("relation") == "mentions"}
+    kept = [r for r in kept if not (r["kind"] == "entity" and r["id"] in was and r["id"] not in mentioned)]
+    return [{**r, "support": [i for i in r.get("support") or [] if i not in gone],
+             "challenge": [i for i in r.get("challenge") or [] if i not in gone]} if r["kind"] == "hypothesis" else r for r in kept]
 
 
 class Store:
@@ -154,14 +173,23 @@ class Store:
         with self.connect() as db:
             return [self.decode(row) for row in db.execute(query + " ORDER BY created_at,id", args)]
 
+    def live(self, investigation_id):
+        """An investigation's records without what was retired."""
+        return visible(self.list(investigation_id=investigation_id))
+
     def summaries(self):
-        """Per investigation: how many records of each kind it holds and when it last changed."""
+        """Per investigation: how many records of each kind it holds and when it last changed. Retired records are not counted."""
         result = {}
         with self.connect() as db:
+            retired = "SELECT id FROM records WHERE json_extract(data,'$.retired')=1"
             for row in db.execute("SELECT investigation_id,kind,COUNT(*) AS n,MAX(updated_at) AS latest FROM records "
-                                  "WHERE investigation_id!='' GROUP BY investigation_id,kind"):
+                                  f"WHERE investigation_id!='' AND id NOT IN ({retired}) "
+                                  f"AND COALESCE(json_extract(data,'$.artifact_id'),'') NOT IN ({retired}) GROUP BY investigation_id,kind"):
                 entry = result.setdefault(row["investigation_id"], {"counts": {}, "last_activity": ""})
                 entry["counts"][row["kind"]] = row["n"]
+                entry["last_activity"] = max(entry["last_activity"], row["latest"])
+            for row in db.execute("SELECT investigation_id,MAX(updated_at) AS latest FROM records WHERE investigation_id!='' GROUP BY investigation_id"):
+                entry = result.setdefault(row["investigation_id"], {"counts": {}, "last_activity": ""})
                 entry["last_activity"] = max(entry["last_activity"], row["latest"])
             # Renaming or archiving changes the investigation's own row, which holds no investigation_id.
             for row in db.execute("SELECT id,updated_at FROM records WHERE kind='investigation'"):
@@ -180,29 +208,38 @@ class Store:
             rows = db.execute(f"SELECT * FROM history {where} ORDER BY seq DESC LIMIT ?", [*args, limit])
             return [{**dict(r), "snapshot": json.loads(r["snapshot"])} for r in rows]
 
-    def search(self, query, investigation_id=None):
+    def search(self, query, investigation_id=None, limit=100, count=False):
+        """Records that hold every word of the query, best match first. With count, also how many there are in all."""
         import re
         terms = re.findall(r"\w+", query, re.UNICODE)
         if not terms:
-            return []
-        match = " OR ".join('"' + term + '"' for term in terms)
-        sql = "SELECT record_id,bm25(search_index) AS rank FROM search_index WHERE search_index MATCH ?"
+            return ([], 0) if count else []
+        match = " AND ".join('"' + term + '"' for term in terms)
+        retired = "SELECT id FROM records WHERE json_extract(data,'$.retired')=1"
+        where = (f"FROM search_index WHERE search_index MATCH ? AND record_id NOT IN ({retired}) AND record_id NOT IN "
+                 f"(SELECT id FROM records WHERE json_extract(data,'$.artifact_id') IN ({retired}))")
         args = [match]
         if investigation_id:
-            sql += " AND investigation_id=?"
+            where += " AND investigation_id=?"
             args.append(investigation_id)
         with self.connect() as db:
-            rows = db.execute(sql + " ORDER BY rank LIMIT 100", args).fetchall()
-        return [{**self.get(row["record_id"]), "match_type": "keyword", "rank": row["rank"]} for row in rows]
+            rows = db.execute(f"SELECT record_id,bm25(search_index) AS rank {where} ORDER BY rank LIMIT ?", [*args, limit]).fetchall()
+            total = db.execute(f"SELECT COUNT(*) {where}", args).fetchone()[0] if count else 0
+        results = [{**self.get(row["record_id"]), "match_type": "keyword", "rank": row["rank"]} for row in rows]
+        return (results, total) if count else results
 
     def settings(self):
         defaults = {"provider": "none", "base_url": "", "model": "",
-                    "key_env": "", "search_url": "", "embedding_model": "", "embedding_provider": "",
+                    "key_env": "", "search_url": "", "search_provider": "",
+                    "search_key_env": {k: v["key_env"] for k, v in SEARCH_PROVIDERS.items() if v["key_env"]},
+                    "embedding_model": "", "embedding_provider": "",
                     "context_chars": 48000, "max_output_tokens": 4096, "anthropic_version": "2023-06-01",
                     "model_catalogs": {},
                     "profiles": {k: {**v, "model": "", "max_output_tokens": 4096} for k, v in PROVIDERS.items()}}
         with self.connect() as db:
             defaults.update({r["key"]: json.loads(r["value"]) for r in db.execute("SELECT * FROM settings")})
+        # "none" is kept as chosen, so an address saved earlier does not switch web search back on.
+        defaults["search_provider"] = search_kind(defaults) or ("none" if defaults["search_provider"] == "none" else "")
         return defaults
 
     def runtime_settings(self, provider=None):
@@ -211,13 +248,31 @@ class Store:
             values.update(values["profiles"].get(provider, PROVIDERS[provider]))
             values["provider"] = provider
         values["_api_key"] = self.credentials.get(values["provider"], self._address(values, values["provider"]))
+        search = values["search_provider"]
+        if SEARCH_PROVIDERS.get(search, {}).get("key_env"):
+            values["_search_key"] = self.credentials.get("search:" + search, SEARCH_PROVIDERS[search]["base_url"])
         return values
 
     def save_settings(self, values):
         values = dict(values)
         current = self.settings()
+        if values.get("provider") in PROVIDERS and values["provider"] != current["provider"]:
+            # Switching connection brings that connection's own address, key source and model with it,
+            # so a request never goes to the previous provider's address.
+            profile = {**PROVIDERS[values["provider"]], **current["profiles"].get(values["provider"], {})}
+            for key in ("base_url", "key_env", "model", "max_output_tokens"):
+                values.setdefault(key, profile.get(key, 4096 if key == "max_output_tokens" else ""))
         for name in [values.get("key_env", ""), *(p.get("key_env", "") for p in values.get("profiles", {}).values())]:
             check_key_env(name)
+        if values.get("search_provider") and values["search_provider"] not in {"none", *SEARCH_PROVIDERS}:
+            raise ValueError("Choose SearXNG, Brave Search or Tavily as the search connection, or no web search.")
+        if "search_key_env" in values:
+            names = {k: check_key_env(str(v).strip()) for k, v in dict(values["search_key_env"]).items() if k in SEARCH_PROVIDERS}
+            values["search_key_env"] = {**current["search_key_env"], **names}
+        # A search key is kept the way a model key is: encrypted, and tied to the one address it is for.
+        for search, secret_value in values.pop("search_api_keys", {}).items():
+            if SEARCH_PROVIDERS.get(search, {}).get("key_env") and secret_value:
+                self.credentials.save("search:" + search, secret_value, SEARCH_PROVIDERS[search]["base_url"])
         merged = {**current, **{k: values[k] for k in ("provider", "base_url") if values.get(k)},
                   "profiles": {**current["profiles"], **{name: {**current["profiles"].get(name, {}), **profile}
                                                          for name, profile in values.get("profiles", {}).items()}}}

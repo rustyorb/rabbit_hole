@@ -13,18 +13,24 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from rabbit.conflicts import find as find_conflicts
+from rabbit.conflicts import find as find_conflicts, suggested as suggested_conflicts
 from rabbit.engine import Engine
 from rabbit.exporting import archive, dossier, restore
 from rabbit.intake import Intake
-from rabbit.providers import PROVIDERS, Provider, check_key_env, semantic_search
+from rabbit.providers import PROVIDERS, SEARCH_PROVIDERS, Provider, check_key_env, search_web, semantic_search
 from rabbit.sample import seed
-from rabbit.store import Store, now
+from rabbit.store import Store, now, visible
 
 ROOT = Path(__file__).resolve().parent
 MAX_BODY = 768 * 2**20  # a file arrives base64-encoded inside JSON, so this allows an original of about 570 MB
 STATUSES = {"directly-observed", "source-documented", "independently-corroborated", "reasonably-inferred",
             "hypothetical", "contested", "contradicted", "unresolved", "currently-untestable"}
+
+
+def file_name(title, ending):
+    """A download named after its investigation, with nothing a file system refuses."""
+    stem = re.sub(r"\s+", " ", re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ", title or "")).strip(" .")[:80].strip(" .")
+    return f"{stem or 'investigation'}.{ending}"
 
 
 class Application:
@@ -37,20 +43,32 @@ class Application:
 
     def state(self, iid, before=None):
         investigation = self.store.get(iid)
-        records = self.store.snapshot(iid, before)
+        everything = self.store.snapshot(iid, before)
+        retired = [{"id": r["id"], "kind": r["kind"], "title": r.get("title") or r.get("name") or r["kind"], "retired_at": r.get("retired_at")}
+                   for r in everything if r.get("retired")]
+        records = visible(everything)
         for record in records:
             for key in ("text", "segments", "vectors", "checkpoint", "inputs", "events"):
                 record.pop(key, None)
             if record["kind"] == "operation" and record.get("parent_id"):
                 record.pop("output", None)
         return {"investigation": investigation, "records": records, "conflicts": find_conflicts(records),
+                "suggested_conflicts": suggested_conflicts(records), "retired": retired,
                 "pulse": self.store.pulse(iid),
                 "history": [{k: v for k, v in h.items() if k != "snapshot"} for h in self.store.history(iid, 40)],
                 "as_of": before}
 
     def credential_state(self):
         saved = [p for p in PROVIDERS if self.store.credentials.has(p)]
-        return {"saved_credentials": saved, "credential_addresses": {p: self.store.credentials.address(p) for p in saved}}
+        return {"saved_credentials": saved, "credential_addresses": {p: self.store.credentials.address(p) for p in saved},
+                "saved_search_credentials": [p for p in SEARCH_PROVIDERS if self.store.credentials.has("search:" + p)]}
+
+    @staticmethod
+    def watch_urls(values):
+        urls = [str(u).strip() for u in values or [] if str(u).strip()]
+        if not urls or any(urllib.parse.urlparse(u).scheme not in {"http", "https"} for u in urls):
+            raise ValueError("Give the watch at least one address, each starting with http:// or https://.")
+        return urls
 
     def validate_refs(self, iid, identifiers):
         for ident in identifiers:
@@ -106,6 +124,21 @@ class Application:
             catalogs[provider] = {"base_url": settings["base_url"].rstrip("/"), "models": result["models"], "fetched_at": now()}
             store.save_settings({"model_catalogs": catalogs})
             return result
+        if path == "/api/search-test":
+            # One query through the connection as it stands in the form; nothing is saved by a test.
+            settings = store.runtime_settings()
+            kind = body.get("search_provider") or ""
+            if kind not in SEARCH_PROVIDERS:
+                raise ValueError("Choose SearXNG, Brave Search or Tavily to test a search.")
+            settings.update(search_provider=kind, search_url=str(body.get("search_url", settings.get("search_url", ""))).strip())
+            if SEARCH_PROVIDERS[kind]["key_env"]:
+                env = check_key_env(str(body.get("key_env") or "").strip())
+                settings["search_key_env"] = {**settings["search_key_env"], kind: env}
+                settings["_search_key"] = body.get("api_key") or store.credentials.get("search:" + kind, SEARCH_PROVIDERS[kind]["base_url"])
+            query = str(body.get("query") or "").strip() or "rabbit hole"
+            leads = search_web(settings, query)
+            return {"provider": SEARCH_PROVIDERS[kind]["name"], "query": query, "leads": len(leads),
+                    "first": [{"title": lead["title"], "url": lead["url"]} for lead in leads[:3]]}
         if path == "/api/import-archive":
             return restore(store, base64.b64decode(body["data"], validate=True))
         if path == "/api/ingest":
@@ -114,8 +147,9 @@ class Application:
             if body.get("urls"):
                 return self.engine.start(iid, "ingest", f"Import {len(body['urls'])} source URLs", urls=body["urls"])
             raw = base64.b64decode(body["data"], validate=True) if "data" in body else body.get("text", "").encode()
-            if not raw:
-                raise ValueError("Add text, a URL, or a file first.")
+            if not raw or ("data" not in body and not raw.strip()):
+                raise ValueError("There is nothing to save yet. Add some text, an address or a file with something in it." if "data" not in body else
+                                 "That file is empty, so there is nothing to preserve.")
             name = body.get("name") or "Untitled evidence.txt"
             if "data" not in body and Path(name).suffix.lower() in {".pdf", ".docx", ".odt", ".xlsx"}:
                 name += ".txt"  # a pasted passage titled like a document is still plain text
@@ -156,24 +190,46 @@ class Application:
         if path == "/api/watches":
             iid, interval = body["investigation_id"], int(body.get("interval_minutes", 60))
             store.get(iid)
-            urls = [u.strip() for u in body.get("urls", []) if u.strip()]
-            if not urls or interval < 1:
-                raise ValueError("Supply source URLs and a monitoring interval of at least one minute.")
+            urls = self.watch_urls(body.get("urls"))
+            if interval < 1:
+                raise ValueError("Check a watch every minute at the most often; give an interval of 1 or more.")
             return store.create("watch", iid, title=body.get("title") or "Source watch", urls=urls,
                 interval_minutes=interval, enabled=True, next_run=now(), last_run=None)
         match = re.fullmatch(r"/api/records/([a-f0-9]+)", path)
         if match:
             record = store.get(match[1])
+            if set(body) == {"retired"} and record["kind"] in {"artifact", "note", "hypothesis", "watch"}:
+                # Retiring hides a record from lists, counts, conflicts, the graph and model context. Nothing is
+                # deleted: it stays in the history and can be brought back.
+                if body["retired"]:
+                    return store.update(record["id"], retired=True, retired_at=now(), **({"enabled": False} if record["kind"] == "watch" else {}))
+                return store.update(record["id"], retired=False, retired_at=None)
             allowed = {"claim": {"status", "rationale", "evidence", "challenges"},
                        "hypothesis": {"title", "statement", "status", "falsification", "support", "challenge"},
                        "entity": {"name", "title", "entity_type", "aliases", "description", "status"},
-                       "note": {"title", "body", "note_type"}, "watch": {"enabled", "title", "interval_minutes", "next_run"},
+                       "note": {"title", "body", "note_type"},
+                       "watch": {"enabled", "title", "interval_minutes", "next_run", "urls"},
                        "investigation": {"title", "description", "status"}}
             if record["kind"] not in allowed:
                 raise ValueError("Original evidence is immutable; attach a correction or transcript instead.")
             changes = {k: v for k, v in body.items() if k in allowed[record["kind"]]}
             if "status" in changes and record["kind"] not in {"investigation", "watch"} and changes["status"] not in STATUSES:
                 raise ValueError("Unknown evidence classification.")
+            if record["kind"] == "watch":
+                if "urls" in changes:
+                    changes["urls"] = self.watch_urls(changes["urls"])
+                if "interval_minutes" in changes:
+                    changes["interval_minutes"] = int(changes["interval_minutes"])
+                    if changes["interval_minutes"] < 1:
+                        raise ValueError("Check a watch every minute at the most often; give an interval of 1 or more.")
+                    if changes["interval_minutes"] != record.get("interval_minutes") and "next_run" not in changes:
+                        # The next check follows the new interval, counted from the last one.
+                        last = datetime.fromisoformat(record["last_run"]) if record.get("last_run") else datetime.now(timezone.utc)
+                        changes["next_run"] = (last + timedelta(minutes=changes["interval_minutes"])).isoformat()
+                if "title" in changes and not str(changes["title"]).strip():
+                    raise ValueError("Give the watch a name.")
+                if record.get("retired"):
+                    raise ValueError("This watch is retired. Bring it back from the retired list before changing it.")
             for field in ("support", "challenge", "evidence", "challenges"):
                 if field in changes:
                     self.validate_refs(record["investigation_id"], changes[field])
@@ -228,15 +284,26 @@ def make_handler(application):
                 if path == "/api/bootstrap":
                     return self.send({"investigations": store.list("investigation"), "summaries": store.summaries(),
                                       "settings": store.settings(),
-                                      "providers": PROVIDERS, **application.credential_state(),
+                                      "providers": PROVIDERS, "search_providers": SEARCH_PROVIDERS, **application.credential_state(),
                                       "version": "0.1.0", "data_dir": str(store.root)})
                 if path == "/api/health":
                     return self.send({"ok": True, "version": "0.1.0"})
                 if path == "/api/search":
                     q = query.get("q", [""])[0]
                     iid = query.get("investigation_id", [None])[0]
-                    results = semantic_search(store, q, iid) if query.get("mode", [""])[0] == "semantic" else store.search(q, iid)
-                    return self.send({"results": [{k: v for k, v in r.items() if k not in {"text", "segments", "vectors"}} for r in results]})
+                    if query.get("mode", [""])[0] == "semantic":
+                        results = semantic_search(store, q, iid)
+                        total = len(results)
+                    else:
+                        results, total = store.search(q, iid, count=True)
+                    # Each result says where it is from: its source and its investigation.
+                    names = {}
+                    def name(ident):
+                        if ident and ident not in names:
+                            names[ident] = (store.get(ident, required=False) or {}).get("title", "")
+                        return names.get(ident, "")
+                    return self.send({"total": total, "results": [{**{k: v for k, v in r.items() if k not in {"text", "segments", "vectors"}},
+                        "source_title": name(r.get("artifact_id")), "investigation_title": name(r["investigation_id"] or r["id"])} for r in results]})
                 match = re.fullmatch(r"/api/investigations/([a-f0-9]+)/pulse", path)
                 if match:
                     return self.send({"pulse": store.pulse(match[1])})
@@ -253,11 +320,11 @@ def make_handler(application):
                 if match:
                     content = dossier(store, match[1])
                     if "download" in query:
-                        return self.send(content.encode(), "text/markdown; charset=utf-8", filename="dossier.md")
+                        return self.send(content.encode(), "text/markdown; charset=utf-8", filename=file_name(store.get(match[1])["title"], "dossier.md"))
                     return self.send({"markdown": content})
                 match = re.fullmatch(r"/api/export/([a-f0-9]+)", path)
                 if match:
-                    return self.send(archive(store, match[1]), "application/zip", filename="investigation.rabbit.zip")
+                    return self.send(archive(store, match[1]), "application/zip", filename=file_name(store.get(match[1])["title"], "rabbit.zip"))
                 match = re.fullmatch(r"/api/original/([a-f0-9]+)", path)
                 if match:
                     artifact = store.get(match[1])

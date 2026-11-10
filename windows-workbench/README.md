@@ -105,6 +105,7 @@ Discovery follows all response pages, requests Venice's full catalog, and combin
 | OpenAI | `https://api.openai.com/v1` | Native Responses API, output text extraction, usage, response storage disabled |
 | OpenRouter | `https://openrouter.ai/api/v1` | Chat Completions and model discovery |
 | Venice AI | `https://api.venice.ai/api/v1` | Chat Completions and model discovery |
+| Google Gemini | `https://generativelanguage.googleapis.com/v1beta` | Native generateContent and embedContent, system instruction, thought parts left out, usage metadata |
 | Ollama | `http://127.0.0.1:11434` | Native chat, model tags, and embedding APIs |
 | LM Studio | `http://127.0.0.1:1234/v1` | Local Chat Completions, models, and embeddings |
 | Custom | Configurable | Compatible chat/models/embeddings endpoints |
@@ -121,9 +122,11 @@ Cloud analysis transmits the bounded evidence context to the chosen provider. Mo
 
 ## Search and autonomous work
 
-Source URL retrieval works without an AI provider. Query-based source discovery requires a SearXNG endpoint with JSON responses enabled, such as the `/search` endpoint of an instance you operate. No public search instance is silently chosen.
+Source URL retrieval works without an AI provider. Query-based source discovery uses the search connection chosen in Settings: a SearXNG server you run (JSON results enabled), Brave Search, or Tavily. A Brave or Tavily key is encrypted like a model key, or read from a named environment variable. **Test search** runs one query and reports how many leads came back. Search results are leads, not evidence, until a page is retrieved and saved. No search service is chosen for you.
 
-Research budgets count requests: search, retrieval, and model synthesis. A job may finish its request budget with leads still in its queue, which it reports explicitly. Following links is a bounded breadth-first traversal, not an intelligent relevance planner. When a model is connected, the last request of the budget is kept for its synthesis, so a run with more leads than budget still ends with an analysis. The analysis draws on every saved source: each gets an equal share of the context limit, and shorter sources pass what they do not need to longer ones. A run that stopped for want of sources looks for them again when it is resumed. A Tribunal normally needs six model requests. A review or adjudication that fails does not use up its place in the budget, and an unfinished Tribunal can be resumed to run only what is missing. Five reviews receive the same source context without seeing the other reviews; only the adjudicator receives their outputs.
+Research fetches only what its dialog lists before it starts. Links in saved sources are followed only when that box is ticked.
+
+Research budgets count requests: search, retrieval, and model synthesis. A job may finish its request budget with leads still in its queue, which it reports explicitly. Following links is a bounded breadth-first traversal, not an intelligent relevance planner. When a model is connected, the last request of the budget is kept for its synthesis, so a run with more leads than budget still ends with an analysis. The analysis draws on every saved source: each gets an equal share of the context limit, and shorter sources pass what they do not need to longer ones. A run that stopped for want of sources looks for them again when it is resumed. A Tribunal normally needs six model requests. A review or adjudication that fails does not use up its place in the budget, and an unfinished Tribunal can be resumed to run only what is missing. Five reviews receive the hypothesis, what would falsify it, excerpts of its attached sources marked supporting or challenging, and the other sources within the context limit; a long source is shown by the passages that share words with the hypothesis. No review sees another. Only the adjudicator receives their outputs. The hypothesis card shows the latest review's state and summary, labelled as model analysis.
 
 Pause prevents further steps after in-flight work is saved. Restarted incomplete jobs become paused. They are not silently rerun. Watches catch up once when the app resumes; the app does not replay every missed interval. A check that a restart interrupted is cancelled, and its watch checks again on schedule. Restored archives keep watches disabled so reopening an archive does not start external activity.
 
@@ -166,7 +169,7 @@ rabbit_hole/
 │   ├── store.py               SQLite records, FTS5, history, transactions
 │   ├── intake.py              Preservation, extraction, exact anchors
 │   ├── conflicts.py           Conflict candidates derived from claim text
-│   ├── providers.py           Six named providers + custom connection
+│   ├── providers.py           Seven named providers + custom connection; SearXNG, Brave and Tavily search
 │   ├── credentials.py         Windows account-bound credential storage
 │   ├── engine.py              Research, Tribunal, scheduler, checkpoints
 │   └── exporting.py           Dossiers and integrity-checked archives
@@ -192,7 +195,7 @@ node --check web/views.js
 
 The regression suite covers original hashes, deduplication, exact anchors, PDF page locations, Office XML, linked transcripts, immutable evidence, re-extraction, transactional rollback, history/snapshots, search, archive integrity and reference remapping, recursive depth/request budgets, retrieval failures, pause/resume/restart, monitoring changes and reversions, six provider protocols, profile persistence, encrypted credential storage, independent Tribunal contexts, semantic embedding reuse, conflict candidates, home-screen summaries, watch suspension for archived investigations, and local HTTP behavior.
 
-Provider protocol tests use a controlled local HTTP fixture. **Real paid-provider inference, model quality, live embedding models, and a production SearXNG connection have not been verified.** The backend and model-picker results are recorded in [docs/VALIDATION.md](docs/VALIDATION.md). The new flow, live source-retrieval walkthrough, mobile checks, and concept comparison are recorded in [docs/REDESIGN-VALIDATION.md](docs/REDESIGN-VALIDATION.md).
+Provider protocol tests use a controlled local HTTP fixture. **Verified against the real services on 9 and 10 November 2026:** analysis on OpenRouter, Gemini, Anthropic and Venice; embeddings on Gemini and LM Studio; Brave and Tavily search; model catalogues from all of them and from OpenAI. **Not verified live:** an OpenAI chat (the test key had no credit), Ollama (not running), SearXNG and LM Studio chat (both unreachable that night). Model quality is not claimed: on a cheap model about one reply in five was not valid JSON and is shown as written, with a warning. The backend and model-picker results are recorded in [docs/VALIDATION.md](docs/VALIDATION.md). The new flow, live source-retrieval walkthrough, mobile checks, and concept comparison are recorded in [docs/REDESIGN-VALIDATION.md](docs/REDESIGN-VALIDATION.md).
 
 Current limitations:
 
@@ -201,7 +204,8 @@ Current limitations:
 - The geographic view is a coordinate grid, not a basemap, historical geography service, or geospatial statistics engine.
 - The graph is intended for moderate investigations, with focused neighborhoods and progressive rendering. Thousand-node performance has not been benchmarked.
 - A retrieved source may weigh up to 512 MB and a single upload about 570 MB; larger ones are refused with a message. Links found while following a page are fetched wherever they point, including addresses on your own network.
-- Conflict candidates see verbatim sentences only. "Revenue was 4.2 million" against "revenues of 4.9 million" is not reported.
+- Conflict candidates from the text see verbatim sentences only and ignore footnote markers. **Ask a model where sources disagree** sends the claims in one model request and keeps only pairs that name two existing claims from different sources; the rest are dropped and counted. Suggestions are shown apart, are not findings, and change no classification. On two real pages a cheap model suggested 23 pairs: 11 were dropped by the check, about seven of the 12 kept were real disagreements.
+- A source, note, hypothesis or watch can be retired: it leaves lists, counts, conflicts, the graph and model context, stays in the history, and comes back from **Retired items** on the Notes screen. Keyword search needs every word.
 - Research has request/depth/output-token budgets, not dollar budgets or hard wall-clock deadlines. Requests have network timeouts; a stalled provider can delay a pause until its current call ends.
 - Provider settings apply to the next run/resume; changing them does not alter a request already in progress. Context omissions and truncation are recorded with model inputs.
 - No collaboration, cloud sync, domain-specific adapters, autonomous topic planner, cross-investigation entity merging, or production-scale queue service is claimed.
