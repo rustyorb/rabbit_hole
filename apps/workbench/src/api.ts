@@ -81,6 +81,16 @@ export type GoldenReport = {
   ms: number;
 };
 
+export type DiscoveryHit = SearchHit & { dates: string[] | null; distanceKm: number | null; via: string[] };
+
+export type DiscoveryResult = {
+  query: { q: string; kind?: string; status?: string; semantic?: boolean; before?: string; after?: string; entities?: string[]; near?: { lat: number; lon: number; km: number }; secondaryOnly?: boolean };
+  applied: string[];
+  hits: DiscoveryHit[];
+  excluded: { undated: number; outsideWindow: number; unlocated: number; outsideRadius: number; offEntity: number; notSecondary: number };
+  unknownEntities: string[];
+};
+
 export type CompoundDropResult = {
   manifest: { artifactId: string; claims: number };
   filed: { path: string; artifactId: string; kind: string; claims: number; duplicate: boolean }[];
@@ -181,6 +191,17 @@ export const api = {
     const response = await fetch(`/api/investigations/${id}/graph/diff?${params.toString()}`);
     if (!response.ok) return fail(response);
     return response.json() as Promise<GraphDiff>;
+  },
+
+  /** Structured discovery: the free-form text carries its own constraints (before/after/with/near/secondary). */
+  async discover(id: string, text: string, asOf: AsOf, filter?: { status?: string; semantic?: boolean }): Promise<DiscoveryResult> {
+    const params = new URLSearchParams(query(asOf).replace(/^\?/, ""));
+    params.set("text", text);
+    if (filter?.status) params.set("status", filter.status);
+    if (filter?.semantic) params.set("semantic", "1");
+    const response = await fetch(`/api/investigations/${id}/discover?${params.toString()}`);
+    if (!response.ok) return fail(response);
+    return response.json() as Promise<DiscoveryResult>;
   },
 
   async search(

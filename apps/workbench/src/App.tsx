@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
-import { api, type ActiveCampaign, type BurrowResult, type CompoundDropResult, type DropResult, type GoldenReport, type Health } from "./api";
+import { api, type ActiveCampaign, type BurrowResult, type CompoundDropResult, type DiscoveryHit, type DiscoveryResult, type DropResult, type GoldenReport, type Health } from "./api";
 
 /** Browsers expose the path inside a picked or dropped folder as webkitRelativePath; a lone file has none. */
 function relativePath(file: File): string {
@@ -1398,11 +1398,12 @@ function SearchView({
 }) {
   const [q, setQ] = useState(initialQuery);
   const [statusFilter, setStatusFilter] = useState(initialStatus);
-  const [hits, setHits] = useState<SearchHit[]>([]);
+  const [hits, setHits] = useState<DiscoveryHit[]>([]);
+  const [discovery, setDiscovery] = useState<DiscoveryResult | null>(null);
   const [globalHits, setGlobalHits] = useState<GlobalSearchHit[]>([]);
   const [global, setGlobal] = useState(false);
   const [semantic, setSemantic] = useState(false);
-  const [note, setNote] = useState("Search claims, names, and fragment text.");
+  const [note, setNote] = useState("Search claims, names, and fragment text. Constrain with: before 1980 · after 1950 · with \"Name\" · relationships between A and B · near 40.71,-74.00 within 50km · secondary.");
 
   useEffect(() => {
     setQ(initialQuery);
@@ -1429,11 +1430,24 @@ function SearchView({
       return;
     }
     api
-      .search(investigationId, q, asOf, filter)
+      .discover(investigationId, q, asOf, filter)
       .then((next) => {
-        setHits(next);
+        setHits(next.hits);
+        setDiscovery(next);
         setGlobalHits([]);
-        setNote(next.length ? `${next.length} hits` : "No hits.");
+        const excluded = Object.entries(next.excluded)
+          .filter(([, count]) => count > 0)
+          .map(([reason, count]) => `${count} ${excludedLabel(reason)}`);
+        setNote(
+          [
+            next.hits.length ? `${next.hits.length} hits` : "No hits.",
+            next.applied.length ? `Constrained to ${next.applied.join("; ")}.` : "",
+            excluded.length ? `Excluded: ${excluded.join(", ")}.` : "",
+            next.unknownEntities.length ? `Not held as an entity: ${next.unknownEntities.join(", ")}.` : "",
+          ]
+            .filter(Boolean)
+            .join(" "),
+        );
       })
       .catch((error: unknown) => setNote(message(error)));
   }
@@ -1479,12 +1493,41 @@ function SearchView({
               <strong>{hit.label}</strong>
               <span>{hit.snippet}</span>
               <MatchGrade hit={hit} />
+              {hit.dates && hit.dates.length > 0 && (
+                <span className="muted small" title="Dates read from the text and the artifact's valid time; the constraint was judged on these">
+                  dated {hit.dates.join(", ")}
+                </span>
+              )}
+              {hit.distanceKm !== null && (
+                <span className="muted small" title="Great-circle distance from the nearest coordinates in the text to the query centre">
+                  {hit.distanceKm} km away
+                </span>
+              )}
+              {hit.via.length > 0 && <span className="muted small">via {hit.via.join(" + ")}</span>}
             </button>
           </li>
         ))}
       </ul>
+      {discovery && discovery.query.near && hits.length === 0 && <p className="muted">Nothing with coordinates lies within that radius. Coordinates are read from the text, never inferred from place names.</p>}
     </section>
   );
+}
+
+function excludedLabel(reason: string): string {
+  switch (reason) {
+    case "undated":
+      return "undated (could not be judged against the time window)";
+    case "outsideWindow":
+      return "dated outside the window";
+    case "unlocated":
+      return "without coordinates";
+    case "outsideRadius":
+      return "outside the radius";
+    case "offEntity":
+      return "not carrying every named entity";
+    default:
+      return reason;
+  }
 }
 
 function MatchGrade({ hit }: { hit: SearchHit }) {
