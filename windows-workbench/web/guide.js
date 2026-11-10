@@ -57,17 +57,28 @@ export function initGuide(getState){
 
   // Where the unit goes: under the thing it points at, above it when there is no room below,
   // beside it when neither fits; with nothing to point at, the bottom right corner.
+  // He stands at the right end of the thing, the card hanging to his left, because the page's
+  // headings and labels start on the left. Near the left edge, where that card would not fit,
+  // he stands at the left end with the card to his right.
   function place(){
     const w=unit.offsetWidth,h=unit.offsetHeight,vw=document.documentElement.clientWidth,vh=innerHeight,el=find(target);
-    if(!el)return {x:Math.max(EDGE,vw-w-24),y:Math.max(EDGE,vh-h-24),s:1};
-    const r=el.getBoundingClientRect();
-    let x=Math.min(Math.max(r.left-INSET,EDGE),Math.max(EDGE,vw-w-EDGE)),y=r.bottom+8;
+    if(!el)return {x:Math.max(EDGE,vw-w-24),y:Math.max(EDGE,vh-h-24),s:1,right:false};
+    const r=el.getBoundingClientRect(),reach=w-BUNNY_W-INSET*2,far=Math.min(r.right-BUNNY_W-INSET,vw-EDGE-BUNNY_W-INSET*2);
+    let right=far-reach>=EDGE,x=right?far:Math.min(Math.max(r.left-INSET,EDGE),Math.max(EDGE,vw-w-EDGE)),y=r.bottom+8;
     if(y+h>vh-EDGE){
       const above=r.top-8-h;
       if(above>=EDGE)y=above;
-      else{y=Math.max(EDGE,vh-h-EDGE);if(r.right+12+w<=vw)x=r.right+12;else if(r.left-12-w>=0)x=r.left-12-w;}
+      else{
+        y=Math.max(EDGE,vh-h-EDGE);
+        if(r.right+12+w<=vw){x=r.right+12;right=false;}else if(r.left-12-w>=0){x=r.left-12-w;right=false;}
+      }
     }
-    return {x,y,s:1};
+    return {x,y,s:1,right};
+  }
+  // Moves the unit. A place that says nothing about the side (the logo) leaves the card where it hung.
+  function put(p){
+    pos=p;unit.style.transform=tf(p);
+    if('right' in p)unit.classList.toggle('right',p.right);
   }
   function logoPlace(){
     const r=logo()?.getBoundingClientRect();if(!r)return null;
@@ -84,7 +95,7 @@ export function initGuide(getState){
   function hop(to,done){
     const box=unit.getBoundingClientRect(),from={x:box.left,y:box.top,s:box.width/unit.offsetWidth||1};
     flight?.cancel();arc?.cancel();
-    pos=to;unit.style.transform=tf(to);
+    put(to);
     const distance=Math.hypot(to.x-from.x,to.y-from.y);
     if(still()||(distance<4&&Math.abs(to.s-from.s)<.01)){flight=null;done?.();return;}
     const duration=Math.round(Math.min(900,Math.max(440,380+distance*.45))),height=Math.min(140,Math.max(26,distance*.3));
@@ -106,7 +117,7 @@ export function initGuide(getState){
     }
     if(target&&!find(target))target=null;
     const next=place();
-    if(Math.abs(next.x-pos.x)>.5||Math.abs(next.y-pos.y)>.5){pos=next;unit.style.transform=tf(next);}
+    if(Math.abs(next.x-pos.x)>.5||Math.abs(next.y-pos.y)>.5||next.right!==unit.classList.contains('right'))put(next);
     drawRing();
   }
   // Says something at a place: the card closes, he hops there, the card opens with the new words.
@@ -127,7 +138,7 @@ export function initGuide(getState){
   function leave(){
     if(out())return true;
     const start=logoPlace();if(!start)return false;
-    unit.hidden=false;pos=start;unit.style.transform=tf(start);
+    unit.hidden=false;put(start);
     document.body.classList.add('guide-out');route=location.hash;
     return true;
   }

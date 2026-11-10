@@ -45,6 +45,8 @@ body.guide-out .wordmark-art .wordmark-bunny { visibility: hidden; }
   opacity: 0; visibility: hidden; transform: scale(.96); transform-origin: 48px 0;
   transition: opacity .16s var(--guide-ease), transform .16s var(--guide-ease), visibility 0s .16s;
 }
+/* Standing at the right end of something, the card hangs to his left (96px = his width and both insets). */
+#guide .guide-unit.right .guide-card { position: relative; left: calc(96px - 100%); transform-origin: calc(100% - 48px) 0; }
 #guide .guide-card.open {
   opacity: 1; visibility: visible; transform: none; pointer-events: auto;
   transition: opacity .2s var(--guide-ease), transform .2s var(--guide-ease), visibility 0s;
