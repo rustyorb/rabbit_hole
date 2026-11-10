@@ -51,7 +51,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
         if self.path == "/slow":
             self.slow_started.set()
             self.slow_release.wait(5)
-        if urllib.parse.urlparse(self.path).path.endswith("/models"):
+        if urllib.parse.urlparse(self.path).path.endswith(("/models", "/models/user")):
             return self.respond({"data": [{"id": "fixture-model"}]})
         if self.path == "/api/tags":
             return self.respond({"models": [{"name": "fixture-model"}]})
@@ -66,6 +66,14 @@ class FixtureHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.calls.append({"path": self.path, "body": body, "headers": dict(self.headers)})
+        if "/refuse/" in self.path:
+            raw = json.dumps({"error": {"message": "You have no credits remaining.", "type": "insufficient_quota"}}).encode()
+            self.send_response(429)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         output = json.dumps({"support": ["Fixture analysis only"], "challenges": ["Not independently verified"],
                              "alternatives": ["Null hypothesis"], "change_evidence": "Independent measurement", "citations": []})
         if self.path.endswith("/messages"):
@@ -656,6 +664,34 @@ class CoreTests(unittest.TestCase):
         pasted=application.post("/api/ingest",{"investigation_id":self.i["id"],"name":"Quarterly report.pdf","mime":"text/plain","text":"A passage pasted under a title that ends like a document name, kept as text."})
         self.assertEqual("Quarterly report.pdf.txt",pasted["filename"])
         self.assertIn("pasted under a title",pasted["text"])
+
+    def test_a_refused_request_carries_the_providers_reason(self):
+        provider=Provider({"provider":"compatible","base_url":self.base+"/refuse","model":"m","key_env":"","_api_key":"k"})
+        with self.assertRaisesRegex(ValueError,r"answered HTTP 429: You have no credits remaining\."):
+            provider.chat("system","content")
+
+    def test_a_reply_that_spent_its_budget_thinking_says_so(self):
+        replies={"anthropic":{"content":[{"type":"thinking","thinking":""}],"stop_reason":"max_tokens","usage":{}},
+                 "openai":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"reasoning","summary":[]}],"usage":{}},
+                 "openrouter":{"choices":[{"finish_reason":"length","message":{"content":"","reasoning":"long"}}],"usage":{}}}
+        for kind,reply in replies.items():
+            provider=Provider({"provider":kind,"base_url":self.base,"model":"m","key_env":"","_api_key":"k","max_output_tokens":300})
+            with patch("rabbit.providers.request_json",return_value=reply):
+                with self.assertRaisesRegex(ValueError,r"whole output budget \(300 tokens\)",msg=kind):
+                    provider.chat("system","content")
+
+    def test_openrouter_lists_what_the_key_can_use_and_venice_gets_no_added_system_prompt(self):
+        seen=[]
+        def answer(url,payload=None,headers=None,timeout=120):
+            seen.append((url,payload))
+            return {"data":[{"id":"a/b"}]} if payload is None else {"choices":[{"message":{"content":"{}"},"finish_reason":"stop"}],"usage":{}}
+        base="https://router.example/api/v1"
+        with patch("rabbit.providers.request_json",side_effect=answer):
+            Provider({"provider":"openrouter","base_url":base,"model":"","key_env":"","_api_key":"k"}).models()
+            Provider({"provider":"openrouter","base_url":base,"model":"","key_env":"","_api_key":""}).models()
+            Provider({"provider":"venice","base_url":base,"model":"m","key_env":"","_api_key":"k"}).chat("system","content")
+        self.assertEqual([base+"/models/user",base+"/embeddings/models",base+"/models",base+"/embeddings/models"],[url for url,_ in seen[:4]])
+        self.assertEqual({"include_venice_system_prompt":False},seen[-1][1]["venice_parameters"])
 
     def test_only_this_computers_own_names_are_served(self):
         application=Application(self.temp.name,example=False);self.engine=application.engine
