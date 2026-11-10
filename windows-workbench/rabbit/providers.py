@@ -33,9 +33,30 @@ def request_json(url, payload=None, headers=None, timeout=120):
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.load(response)
     except urllib.error.HTTPError as error:
-        message = f"Request failed (HTTP {error.code}: {error.reason})."
+        detail = provider_reason(error.read())
+        host = urllib.parse.urlparse(url).netloc
+        message = f"{host} answered HTTP {error.code}: {detail or error.reason}"
         error.close()
         raise ValueError(message) from None
+
+
+def provider_reason(raw):
+    """The provider's own explanation from an error body, shortened; empty when the body has none."""
+    try:
+        body = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        return ""
+    if not isinstance(body, dict):
+        return ""
+    reason = body.get("error", body.get("message", ""))
+    if isinstance(reason, dict):
+        reason = reason.get("message") or reason.get("type") or ""
+    return " ".join(str(reason).split())[:300]
+
+
+def spent(limit):
+    return (f"The model used its whole output budget ({limit} tokens) before writing an answer; newer models think first. "
+            "Raise Maximum output tokens in Settings and run it again.")
 
 
 class Provider:
@@ -64,7 +85,9 @@ class Provider:
         else:
             paths = ["/models?type=all" if self.kind == "venice" else "/models"]
             if self.kind == "openrouter":
-                paths.append("/embeddings/models")
+                # /models is the public catalogue; /models/user is what this key can route to
+                # (its provider and privacy settings applied, hidden models included).
+                paths = ["/models/user" if self.headers() else "/models", "/embeddings/models"]
             models = []
             for path in paths:
                 cursor, seen = None, set()
@@ -92,26 +115,38 @@ class Provider:
                 "messages": [{"role": "user", "content": content}], "max_tokens": token_limit}, self.headers())
             output = "\n".join(part["text"] for part in result.get("content", []) if part.get("type") == "text")
             usage = result.get("usage", {})
+            if not output.strip() and result.get("stop_reason") == "max_tokens":
+                raise ValueError(spent(token_limit))
         elif self.kind == "openai":
             result = request_json(self.base + "/responses", {"model": self.model, "instructions": system,
                 "input": content, "max_output_tokens": token_limit, "store": False}, self.headers())
             if result.get("error"):
                 raise ValueError(result["error"].get("message", "Model response failed."))
             output = "\n".join(part["text"] for item in result.get("output", [])
-                for part in item.get("content", []) if part.get("type") == "output_text")
+                for part in item.get("content") or [] if part.get("type") == "output_text")
             usage = result.get("usage", {})
+            if not output.strip() and (result.get("incomplete_details") or {}).get("reason") == "max_output_tokens":
+                raise ValueError(spent(token_limit))
         elif self.kind == "ollama":
             result = request_json(self.base + "/api/chat", {"model": self.model, "messages": messages,
                                   "stream": False, "format": "json", "options": {"num_predict": token_limit}})
             output = result.get("message", {}).get("content", "")
             usage = {"input_tokens": result.get("prompt_eval_count"), "output_tokens": result.get("eval_count")}
         else:
-            result = request_json(self.base + "/chat/completions", {"model": self.model,
-                                  "messages": messages, "stream": False, "max_tokens": token_limit}, self.headers())
+            body = {"model": self.model, "messages": messages, "stream": False, "max_tokens": token_limit}
+            if self.kind == "venice":
+                # Venice adds its own system prompt to every request unless told not to; an evidence
+                # analysis must be steered by this app's instructions alone.
+                body["venice_parameters"] = {"include_venice_system_prompt": False}
+            result = request_json(self.base + "/chat/completions", body, self.headers())
             if result.get("error"):
-                raise ValueError(result["error"].get("message", "Model response failed."))
-            output = result["choices"][0]["message"].get("content") or ""
+                error = result["error"]
+                raise ValueError(error.get("message", "Model response failed.") if isinstance(error, dict) else str(error))
+            choice = (result.get("choices") or [{}])[0]
+            output = (choice.get("message") or {}).get("content") or ""
             usage = result.get("usage", {})
+            if not output.strip() and choice.get("finish_reason") == "length":
+                raise ValueError(spent(token_limit))
         if not output.strip():
             raise ValueError("The provider returned no text. Check the model, output-token budget, and provider response.")
         clean = re.sub(r"^```(?:json)?\s*|\s*```$", "", output.strip())
