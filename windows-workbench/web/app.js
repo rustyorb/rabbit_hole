@@ -345,10 +345,17 @@ document.addEventListener('keydown',e=>{
   if(e.key==='Enter'&&e.target.matches('tr[data-select],g[data-select]'))selectRecord(e.target.dataset.select);
 });
 
+document.querySelector('.skip-link').addEventListener('click',e=>{
+  e.preventDefault();const main=document.querySelector('#workspace');main?.focus();main?.scrollIntoView({block:'start'});
+});
 window.addEventListener('popstate',async()=>{
+  // Any other fragment (an in-page anchor) is not a screen: put the screen's address back and stay where we are.
+  if(location.hash&&!location.hash.startsWith('#/')){history.replaceState(null,'',shownRoute||'#/');return;}
   if(dialog.open)dialog.close();
   const route=readRoute();
-  if(!route||!state.investigations?.some(i=>i.id===route.iid)){await refreshHome();state.page='home';render();return;}
+  // An address for an investigation this page has not heard of yet (made on another device) is looked up before giving up on it.
+  if(route&&!state.investigations?.some(i=>i.id===route.iid))await refreshHome();
+  if(!route||!state.investigations?.some(i=>i.id===route.iid)){if(!route)await refreshHome();state.page='home';render();return;}
   state.page=route.page;if(route.view)state.view=route.view;
   try{
     if(route.iid===state.iid){render();if(state.selected)await selectRecord(state.selected);}
@@ -363,7 +370,7 @@ setInterval(async()=>{
   if(refreshing||!state.iid||state.snapshot||dialog.open||state.page==='home')return;
   const active=state.records.some(r=>(r.kind==='operation'&&['queued','running'].includes(r.status))||(r.kind==='watch'&&r.enabled));
   if(!active)return;refreshing=true;
-  try{const {pulse}=await api(`/api/investigations/${state.iid}/pulse`);const changed=pulse!==state.pulse;if(changed){const data=await api(`/api/investigations/${state.iid}`);state.records=data.records;state.history=data.history;state.conflicts=data.conflicts||[];state.pulse=data.pulse||pulse;updateCounts();const rail=document.querySelector('.journey-rail');if(rail){const fresh=document.createElement('div');fresh.innerHTML=journey.caseNavigation(state);rail.replaceWith(fresh.firstElementChild);}document.querySelector('#activity-content').innerHTML=views.ledger(state.records,state.history,3);if(['overview','burrow','frontier'].includes(state.page))renderWorkspace();else if(state.page==='weave'&&state.view==='graph')drawGraph();if(state.selected)await selectRecord(state.selected);}}
+  try{const {pulse}=await api(`/api/investigations/${state.iid}/pulse`);const changed=pulse!==state.pulse;if(changed){const data=await api(`/api/investigations/${state.iid}`);state.records=data.records;state.history=data.history;state.conflicts=data.conflicts||[];state.pulse=data.pulse||pulse;updateCounts();const rail=document.querySelector('.journey-rail');if(rail){const held=rail.contains(document.activeElement)?focusKey():null,fresh=document.createElement('div');fresh.innerHTML=journey.caseNavigation(state);rail.replaceWith(fresh.firstElementChild);if(held)app.querySelector(held)?.focus({preventScroll:true});}document.querySelector('#activity-content').innerHTML=views.ledger(state.records,state.history,3);if(['overview','burrow','frontier'].includes(state.page))renderWorkspace();else if(state.page==='weave'&&state.view==='graph')drawGraph();if(state.selected)await selectRecord(state.selected);}}
   catch(error){toast('Could not refresh live operations: '+error.message,true);}finally{refreshing=false;}
 },2500);
 

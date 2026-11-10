@@ -163,6 +163,10 @@ class Store:
                 entry = result.setdefault(row["investigation_id"], {"counts": {}, "last_activity": ""})
                 entry["counts"][row["kind"]] = row["n"]
                 entry["last_activity"] = max(entry["last_activity"], row["latest"])
+            # Renaming or archiving changes the investigation's own row, which holds no investigation_id.
+            for row in db.execute("SELECT id,updated_at FROM records WHERE kind='investigation'"):
+                entry = result.setdefault(row["id"], {"counts": {}, "last_activity": ""})
+                entry["last_activity"] = max(entry["last_activity"], row["updated_at"])
         return result
 
     def pulse(self, investigation_id):

@@ -526,6 +526,25 @@ class CoreTests(unittest.TestCase):
         self.assertFalse([r for r in self.store.list("relationship") if r["relation"]=="extracted_from"])
         self.assertEqual("application/octet-stream",self.intake.ingest(self.i["id"],b"\x00\x01binary","blob.bin","text/html\r\nX-Injected: 1")["mime"])
 
+    def test_a_minus_sign_makes_a_different_number(self):
+        ingest=lambda name,text:self.intake.ingest(self.i["id"],text.encode(),name,"text/plain")
+        ingest("report.txt","The group reported an operating balance of -100 million dollars.\nThe RX-7 receiver was calibrated before the survey began that night.")
+        ingest("summary.txt","The group reported an operating balance of 100 million dollars.\nThe RX-9 receiver was calibrated before the survey began that night.")
+        found=find_conflicts(self.store.list(investigation_id=self.i["id"]))
+        self.assertEqual(1,len(found))
+        self.assertEqual({"-100","100"},{found[0]["differences"][0]["a"],found[0]["differences"][0]["b"]})
+
+    def test_last_activity_follows_a_rename_as_well_as_new_records(self):
+        self.source()
+        before=self.store.summaries()[self.i["id"]]["last_activity"]
+        time.sleep(.01)
+        renamed=self.store.update(self.i["id"],title="Renamed inquiry")
+        after=self.store.summaries()[self.i["id"]]
+        self.assertEqual(renamed["updated_at"],after["last_activity"])
+        self.assertGreater(after["last_activity"],before)
+        empty=self.store.create("investigation",title="Nothing in it yet")
+        self.assertEqual({"counts":{},"last_activity":empty["updated_at"]},self.store.summaries()[empty["id"]])
+
     def test_repeated_template_lines_are_not_conflicts(self):
         for name in ("a.txt","b.txt","c.txt"):
             lines=[f"Acme Holdings plc Annual Report and Accounts 2021 for members, page {n} of 40." for n in (12,13)]
