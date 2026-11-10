@@ -37,11 +37,11 @@ export function graph(container, records, selected, select, options={}) {
     const s=byId.get(e.source),t=byId.get(e.target);
     return `M${s.x} ${s.y} C${s.x} ${(s.y+t.y)/2},${t.x} ${(s.y+t.y)/2},${t.x} ${t.y}`;
   };
-  container.innerHTML=`<svg class="network ${compact?'compact':''}" viewBox="0 0 ${width} ${height}" role="group" aria-label="Evidence graph. Select a node to inspect its source. Drag to arrange, scroll to zoom.">
+  container.innerHTML=`<svg class="network ${compact?'compact':''}" viewBox="0 0 ${width} ${height}" role="group" aria-label="Evidence graph. Select a node to inspect its source. Drag to arrange. Hold Control and scroll to zoom.">
     <defs><marker id="arrowhead" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0L6 3 0 6" fill="#59646f"/></marker></defs>
     <g class="graph-layer"><g class="edges">${edges.map(e=>`<g data-edge="${e.id}"><path d="${edgePath(e)}" class="edge"/><text class="edge-label" x="${(byId.get(e.source).x+byId.get(e.target).x)/2}" y="${(byId.get(e.source).y+byId.get(e.target).y)/2-8}">${esc(e.relation)}</text></g>`).join('')}</g>
-    ${nodeList.map(n=>`<g class="graph-node ${n.kind} ${selected===n.id?'selected':''}" data-node="${n.id}" transform="translate(${n.x-nodeWidth/2},${n.y-29})" tabindex="0" role="button" aria-label="Inspect ${esc(label(n))}"><rect width="${nodeWidth}" height="58" rx="6"/><circle cx="14" cy="23" r="4"/><text class="node-title" x="25" y="25">${esc(short(label(n),compact?18:22))}</text><text class="node-kind" x="25" y="43">${esc(n.kind==='entity'?'NAME CANDIDATE':n.kind.toUpperCase())}</text><title>${esc(label(n))}</title></g>`).join('')}
-    </g></svg><div class="graph-foot"><span>${nodes.length} of ${totalGraph} nodes${options.focusId&&total>nodes.length?', most mentioned first':''} · ${edges.length} sourced relationships</span>${options.focusId?'<button type="button" data-action="full-graph">Show full graph</button>':total>nodes.length?'<button type="button" data-action="more-nodes">Show more</button>':''}<span>Drag to arrange · scroll to zoom</span></div>`;
+    ${nodeList.map(n=>`<g class="graph-node ${n.kind} ${selected===n.id?'selected':''}" data-node="${n.id}" transform="translate(${n.x-nodeWidth/2},${n.y-29})" tabindex="0" role="button" aria-label="Inspect ${esc(label(n))}"><rect width="${nodeWidth}" height="58" rx="6"/><circle cx="14" cy="23" r="4"/><svg class="node-text" width="${nodeWidth-8}" height="58"><text class="node-title" x="25" y="25">${esc(short(label(n),compact?18:22))}</text><text class="node-kind" x="25" y="43">${esc(n.kind==='entity'?'NAME CANDIDATE':n.kind.toUpperCase())}</text></svg><title>${esc(label(n))}</title></g>`).join('')}
+    </g></svg><div class="graph-foot"><span>${nodes.length} of ${totalGraph} nodes${options.focusId&&total>nodes.length?', most mentioned first':''} · ${edges.length} sourced relationships</span>${options.focusId?'<button type="button" data-action="full-graph">Show full graph</button>':total>nodes.length?'<button type="button" data-action="more-nodes">Show more</button>':''}<span>Drag to arrange · Ctrl + scroll to zoom</span></div>`;
   svg=container.querySelector('svg'); layer=svg.querySelector('.graph-layer');
   const updateTransform=()=>layer.setAttribute('transform',`translate(${transform.x},${transform.y}) scale(${transform.scale})`);
   updateTransform();
@@ -56,6 +56,7 @@ export function graph(container, records, selected, select, options={}) {
   svg.addEventListener('pointercancel',()=>drag=null);
   svg.addEventListener('keydown',e=>{if(['Enter',' '].includes(e.key)&&e.target.dataset.node){e.preventDefault();select(e.target.dataset.node);}});
   const zoom=(factor,center={x:width/2,y:height/2})=>{const next=Math.max(.2,Math.min(4,transform.scale*factor));const ratio=next/transform.scale;transform.x=center.x-(center.x-transform.x)*ratio;transform.y=center.y-(center.y-transform.y)*ratio;transform.scale=next;updateTransform();};
-  svg.addEventListener('wheel',e=>{e.preventDefault();zoom(e.deltaY<0?1.1:.9,point(e));},{passive:false});
+  // A plain wheel scrolls the page past the graph; with Control (or a pinch, which browsers report the same way) it zooms.
+  svg.addEventListener('wheel',e=>{if(!e.ctrlKey&&!e.metaKey)return;e.preventDefault();zoom(e.deltaY<0?1.1:.9,point(e));},{passive:false});
   return {zoom,fit(){transform.x=0;transform.y=0;transform.scale=1;updateTransform();},select(id){svg.querySelectorAll('[data-node]').forEach(n=>n.classList.toggle('selected',n.dataset.node===id));},transform};
 }

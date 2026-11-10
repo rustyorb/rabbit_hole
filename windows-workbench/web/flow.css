@@ -63,3 +63,106 @@
   .journey-holds { font-size: 11px; margin-top: -3px; }
   .overview-flag { font-size: 16px; }
 }
+
+/* Where sources disagree: the model's suggestions are a separate group and say what they are. */
+.conflicts .subheading { display: flex; align-items: center; gap: 10px; margin-top: 30px; font-size: 17px; }
+.conflict-note { margin: 0 0 14px; padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--surface); font-size: 15px; }
+.conflict.suggested { border-style: dashed; }
+.conflict-reason { grid-column: 1 / -1; margin: 0; padding: 12px 18px; border-top: 1px dashed var(--border); font-size: 15px; line-height: 1.5; overflow-wrap: anywhere; }
+.conflict-reason small { display: block; margin-bottom: 3px; font-size: 12px; color: var(--muted); }
+.conflict-status { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 16px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; font-size: 15px; }
+.conflict-status span:not(.badge) { flex: 1 1 240px; }
+.conflict-ask { margin-top: 16px; }
+.dialog-body .conflict-side { width: 100%; }
+
+/* A hypothesis card shows its newest review, and says it is a model's analysis. */
+.review { margin-top: 16px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--raised); }
+.review > small { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; letter-spacing: .4px; color: var(--muted); }
+.review-summary { margin: 8px 0 6px; font-size: 16px; line-height: 1.5; color: var(--text); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.review-note { margin: 0; font-size: 13px; color: var(--muted); }
+.review-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin-top: 10px; font-size: 14px; }
+.review-actions .text-button { color: var(--accent); font-size: 14px; }
+.review-none { margin-top: 14px; font-size: 14px; }
+.review-role { border-top: 1px solid var(--border); padding: 10px 0; }
+.review-role > summary { cursor: pointer; font-weight: 600; }
+.review-role > summary small { margin-left: 8px; font-weight: 400; }
+
+/* Dialogs: a short list of what will be sent, and fields that show only for the chosen connection. */
+.brief-list { display: grid; grid-template-columns: minmax(110px, 180px) minmax(0, 1fr); margin: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; font-size: 14px; }
+.brief-list dt, .brief-list dd { margin: 0; padding: 10px 14px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.brief-list dt { color: var(--muted); }
+.brief-list dt:last-of-type, .brief-list dd:last-of-type { border-bottom: 0; }
+.field-group { display: flex; flex-direction: column; gap: 14px; }
+.test-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.test-row p { flex: 1 1 260px; margin: 0; }
+.dialog-body [hidden] { display: none !important; }
+.search-controls select { width: auto; max-width: 210px; }
+.badge.running, .badge.queued { color: var(--accent); border-color: var(--accent); }
+button:disabled { opacity: .55; cursor: default; }
+
+@media (max-width: 720px) {
+  .brief-list { grid-template-columns: minmax(0, 1fr); }
+  .brief-list dt { border-bottom: 0; padding-bottom: 0; }
+  .review-summary { -webkit-line-clamp: 4; line-clamp: 4; }
+}
+
+/* Long unbroken text (an address, a pasted token, a run of emoji) wraps inside its box and never widens the page. */
+.case-heading p, .investigation-row > span, .investigation-row > small, .dossier h1, .dossier h2, .dossier h3, .dossier pre,
+.overview-description, .source-preview-row strong, .note-row p, .note-row strong, .operation h3, .hypothesis h3, .operation > p,
+.source-urls, .ledger-row span, .inspector-title h2, .dialog-heading h2, .timeline-item strong, .search-result strong, .search-result small { overflow-wrap: anywhere; min-width: 0; }
+.dossier pre { white-space: pre-wrap; }
+.dialog-body > .badge { align-self: flex-start; }
+
+/* Research dialog: what the run will do, written out before it starts. */
+.plan { padding: 12px 16px; border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 8px; background: var(--surface); font-size: 14px; line-height: 1.55; }
+.plan ul { margin: 6px 0 0; padding-left: 20px; }
+.plan .error-text { margin: 8px 0 0; }
+
+/* Retired items and the passages that mention a name. */
+.retired-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+.retired-row > div { min-width: 0; }
+.retired-row small { display: block; color: var(--muted); font-size: 12px; }
+.retired-row strong { display: block; font-weight: 500; overflow-wrap: anywhere; }
+.retired-row button { flex-shrink: 0; }
+.passage { display: block; width: 100%; margin-bottom: 8px; padding: 10px 14px; text-align: left; font-size: 14px; line-height: 1.55; font-weight: 400; background: var(--surface); overflow-wrap: anywhere; white-space: normal; }
+.passage mark, .search-result mark { background: var(--accent); color: #050505; padding: 0 3px; border-radius: 3px; }
+.dialog-body h3 .count { margin-left: 8px; }
+.inspector-content .accent, #inspector-content > button.accent { margin-bottom: 8px; }
+
+/* Search: how many, and where each result is from. */
+.search-count { margin: 0 0 10px; font-size: 14px; color: var(--muted); }
+.search-result .search-from { color: var(--muted); font-size: 12px; }
+
+/* Timeline: a year to narrow to. */
+.timeline-filter { margin: -4px 0 10px; }
+.timeline-filter label { display: inline-flex; align-items: center; gap: 10px; font-size: 14px; color: var(--muted); }
+.timeline-filter select { width: auto; min-width: 210px; margin: 0; height: 42px; font-size: 15px; }
+
+/* Graph: the zoom buttons sit clear of the count and of "Show full graph"; one finger on the graph still scrolls the page. */
+.zoom-controls { top: 12px; bottom: auto; }
+.network { touch-action: pan-y; }
+.graph-foot { flex-wrap: wrap; row-gap: 4px; }
+
+.home-restore { margin-top: 28px; }
+.home-restore .text-button { color: var(--muted); font-size: 16px; text-decoration: underline; text-underline-offset: 4px; }
+#start-error:not(:empty) { margin-top: 10px; color: var(--accent); font-size: 16px; }
+
+@media (max-width: 720px) {
+  .zoom-controls { top: 10px; bottom: auto; }
+  /* The header gives way to the work: a smaller title, two lines of description, one compact row of actions. */
+  .case-heading { margin-bottom: 16px; }
+  .case-heading h1 { font-size: 26px; }
+  .case-heading p { font-size: 15px; margin-top: 4px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+  .case-actions { margin-top: 12px; gap: 6px; flex-wrap: wrap; }
+  .case-actions button { min-height: 38px; font-size: 14px; padding: 6px 10px; }
+  .case-actions button .icon { display: none; }
+  .back-link { margin-bottom: 8px; }
+  .retired-row { flex-direction: column; align-items: flex-start; }
+  .timeline-filter select { min-width: 0; width: 100%; }
+  .timeline-filter label { display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
+}
+
+/* A source, claim or passage made of one unbroken run of characters wraps where it stands. */
+.claim-row > span, .source-name strong, .source-name small, td, blockquote, .conflict-side span, .note-content, .source-text, .provenance dd, .tool-row span, .source-link, .analysis-section p, .analysis-list li { overflow-wrap: anywhere; min-width: 0; }
+.source-name > div { min-width: 0; }
+.source-text { white-space: pre-wrap; }

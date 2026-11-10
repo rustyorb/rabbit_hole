@@ -107,7 +107,7 @@ Every picture here is the real app, captured by the same script. Nothing is mock
   </tr>
   <tr>
     <td><img src="docs/readme/research.webp" alt="A finished research run with its steps"><br><sub><b>Follow the leads.</b> Each run records every step it took, can be paused and resumed, and stays in the investigation.</sub></td>
-    <td><img src="docs/readme/settings.webp" alt="The connections dialog"><br><sub><b>Bring your own model, or none.</b> Six providers and a custom endpoint. The model list always comes from the provider, whole and unfiltered.</sub></td>
+    <td><img src="docs/readme/settings.webp" alt="The connections dialog"><br><sub><b>Bring your own model, or none.</b> Seven providers and a custom endpoint. The model list always comes from the provider, whole and unfiltered.</sub></td>
   </tr>
 </table>
 
@@ -170,7 +170,7 @@ This repository holds two programs built toward the same idea. They share no cod
 | What it is | The interface shown on this page. Python standard library, SQLite, browser JavaScript. | An append-only event ledger with an agent workforce and a React workbench. |
 | Strongest at | The whole path a person walks: collect, follow, review, keep going. Provider settings, archives, installer. | Rigour underneath: a claim's status is computed from provenance by rule and can never be typed in; agents must show a tool observation for anything they call retrieved. |
 | Storage | Records with full revision history | Events only; everything else is derived on read |
-| Tests | 51 | 164 |
+| Tests | 69 | 164 |
 
 The long-range plan is [`rabbithole_project_overview.md`](rabbithole_project_overview.md). [`docs/OVERVIEW_PROGRESS.md`](docs/OVERVIEW_PROGRESS.md) scores the TypeScript edition against it: 72.3% of the way, against a bar of 85% before anything is called done.
 
@@ -187,7 +187,7 @@ Not unless you ask it to. Sources, records and settings live in a `data` folder 
 <details>
 <summary>Do I need an AI model?</summary>
 
-No. Collecting, extracting, the claim list, conflicts, the graph, the timeline, search, notes, the dossier and watches all work without one. A model adds the written analysis at the end of a research run and the Tribunal's reviews. Anthropic, OpenAI, OpenRouter, Venice AI, Ollama, LM Studio and any compatible endpoint are supported; local ones need no key.
+No. Collecting, extracting, the claim list, conflicts, the graph, the timeline, search, notes, the dossier and watches all work without one. A model adds the written analysis at the end of a research run and the Tribunal's reviews. Anthropic, OpenAI, Google Gemini, OpenRouter, Venice AI, Ollama, LM Studio and any compatible endpoint are supported; local ones need no key. Web search can run through a SearXNG server you host, Brave Search or Tavily.
 </details>
 
 <details>
@@ -205,7 +205,7 @@ Because names are found by their shape in the text, not by understanding it. Two
 <details>
 <summary>How good is the conflict detection?</summary>
 
-Narrow on purpose. It reports the same sentence, word for word, in two different sources with a different number or date. It will not notice "revenue was 4.2 million" against "revenues of 4.9 million", and it skips lines a source repeats with different numbers, such as page footers. When it reports something, the two passages really do differ in exactly the way shown.
+Two kinds, kept apart. The built-in one is narrow on purpose: it reports the same sentence, word for word, in two different sources with a different number or date. If you connect a model you can also ask it where sources disagree; its suggestions are checked (both claims must exist and come from different sources), shown separately, and never treated as findings. It will not notice "revenue was 4.2 million" against "revenues of 4.9 million", and it skips lines a source repeats with different numbers, such as page footers. When it reports something, the two passages really do differ in exactly the way shown.
 </details>
 
 <details>
@@ -217,7 +217,7 @@ Yes. **Export → Complete research archive** gives one ZIP with the originals, 
 <details>
 <summary>What can it not do yet?</summary>
 
-No OCR, speech transcription or image understanding: such files are preserved and can be given a transcript. The map is a coordinate grid, not a real map. Entity matching across sources is by spelling only. Real paid-provider inference, live embedding models and a production search connection have not been verified; the provider tests run against a local stand-in.
+No OCR, speech transcription or image understanding: such files are preserved and can be given a transcript. The map is a coordinate grid, not a real map. Entity matching across sources is by spelling only. The providers have been run for real (see the Windows workbench README for which), but model quality is not claimed, and an OpenAI chat, Ollama and SearXNG were not reachable when that was done.
 </details>
 
 <p align="center"><img src="docs/readme/divider.svg" alt="" width="100%"></p>
@@ -226,7 +226,7 @@ No OCR, speech transcription or image understanding: such files are preserved an
 
 ```powershell
 # Windows workbench, from windows-workbench\
-python -X utf8 -m unittest discover -s tests -v      # 51 tests, about two minutes
+python -X utf8 -m unittest discover -s tests -v      # 69 tests, about three minutes
 python -X utf8 app.py --port 4783 --data-dir D:\cases --no-example
 ```
 

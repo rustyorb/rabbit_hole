@@ -247,7 +247,7 @@ class CoreTests(unittest.TestCase):
         a=self.source("Mara Voss examined the café receiver and recorded the unusual signal.")
         reopened=Store(self.temp.name)
         self.assertEqual(reopened.get(a["id"])["sha256"],a["sha256"])
-        self.assertTrue(reopened.search('"café" OR signal: *'))
+        self.assertTrue(reopened.search('"café" signal: *'))
 
     def test_archive_roundtrip_remaps_every_source_reference(self):
         a=self.source()
@@ -652,7 +652,7 @@ class CoreTests(unittest.TestCase):
 
     def test_a_blocked_run_looks_again_when_resumed(self):
         engine=self.runtime()
-        op=engine.start(self.i["id"],"research","A question with nothing to go on yet")
+        op=engine.start(self.i["id"],"research","A question with nothing to go on yet",follow_saved_links=True)
         self.assertEqual("blocked",self.wait_operation(op["id"])["status"])
         self.source(f"The first lead is published at {self.base}/lead and it is worth reading in full.")
         engine.control(op["id"],"resume")
@@ -736,6 +736,476 @@ class CoreTests(unittest.TestCase):
             self.assertEqual(1,bootstrap["summaries"][self.i["id"]]["counts"]["artifact"])
         finally:
             server.shutdown();server.server_close()
+
+
+    def test_a_page_is_read_the_way_a_browser_shows_it(self):
+        page=b"""<html><head><title>Big Ear -
+          Wow! 20th Anniversary Report</title></head><body><a href="#content">Jump To Content</a>
+          <div>Sticky Header Search</div>
+          <main><h1>The Big Ear Wow! Signal</h1>
+            <ul><li><a href="https://ar.example.org/wow" hreflang="ar" lang="ar">Arabic Edition</a></li><li><a href="https://de.example.org/wow" hreflang="de">Deutsch Ausgabe</a></li><li><a href="https://fr.example.org/wow" hreflang="fr">Version Francaise</a></li></ul>
+            <p>A few days after the August 15, 1977 detection, I began my routine
+            review of the computer printouts, which other jobs meant
+            was done in our spare time.</p>
+            <table><tr><th>Alternative names</th><td>The Big Ear</td></tr><tr><th>Location</th><td>Delaware, Ohio</td></tr></table>
+            <ul><li>See <a href="https://example.org/kraus" hreflang="en">the Kraus memoir</a> for the design.</li></ul>
+            <pre>6EQUJ5
+  1  2</pre></main></body></html>"""
+        text,_,details=extract(page,"wow.html","text/html")
+        self.assertEqual("Big Ear - Wow! 20th Anniversary Report",details["title"])
+        self.assertIn("A few days after the August 15, 1977 detection, I began my routine review of the computer printouts, which other jobs meant was done in our spare time.",text.splitlines())
+        self.assertIn("Alternative names\tThe Big Ear",text)
+        self.assertIn("Location\tDelaware, Ohio",text)
+        self.assertIn("6EQUJ5\n1  2",text)
+        for left_out in ("Arabic Edition","Deutsch Ausgabe","Jump To Content","Sticky Header Search"):
+            self.assertNotIn(left_out,text)
+        self.assertIn("the Kraus memoir",text)
+        self.assertEqual(["https://example.org/kraus"],details["links"])
+        self.assertIn("without site menus",details["method"])
+        self.assertIn("Only this sentence is on a page whose main part is empty.",extract(b"<main></main><p>Only this sentence is on a page whose main part is empty.</p>","shell.html","text/html")[0])
+        self.intake.ingest(self.i["id"],page,"wow.html","text/html")
+        names=[e["name"] for e in self.store.list("entity")]
+        self.assertIn("The Big Ear",names)
+        self.assertFalse([n for n in names if "Location" in n or "Alternative" in n])
+        self.assertTrue(any(c["statement"].startswith("A few days after") and c["statement"].endswith("spare time.") for c in self.store.list("claim")))
+
+    def test_a_server_that_does_not_answer_is_named(self):
+        from rabbit.providers import request_json, provider_reason, parse_reply
+        from rabbit.intake import fetch
+        with self.assertRaisesRegex(ValueError,r"Could not reach 127\.0\.0\.1:9 .*Check the address"):
+            request_json("http://127.0.0.1:9/search?q=x",timeout=3)
+        with self.assertRaisesRegex(ValueError,r"Could not reach 127\.0\.0\.1:9 "):
+            fetch("http://127.0.0.1:9/page",timeout=3)
+        with patch("urllib.request.urlopen",side_effect=TimeoutError("timed out")):
+            with patch("rabbit.providers.time.monotonic",side_effect=[0,31]):  # it accepted the connection and then said nothing
+                with self.assertRaisesRegex(ValueError,r"192\.168\.0\.177:8888 did not answer within 30 seconds\. Check that the server is running"):
+                    request_json("http://192.168.0.177:8888/search?q=x&format=json",timeout=30)
+            with patch("rabbit.providers.time.monotonic",side_effect=[0,21]):  # the connection was never made
+                with self.assertRaisesRegex(ValueError,r"Could not connect to 192\.168\.0\.177:1235; nothing is answering"):
+                    request_json("http://192.168.0.177:1235/v1/chat/completions",{"model":"m"},timeout=120)
+        with self.assertRaisesRegex(ValueError,"answered, but not with JSON"):
+            request_json(self.base+"/source")
+        # The error bodies Brave and Tavily really send.
+        self.assertEqual("The provided subscription token is invalid.",provider_reason(b'{"error":{"code":"SUBSCRIPTION_TOKEN_INVALID","detail":"The provided subscription token is invalid.","meta":{"component":"authentication"},"status":422},"type":"ErrorResponse"}'))
+        self.assertEqual("Unable to validate request parameter(s): Search query is required.",provider_reason(b'{"type":"ErrorResponse","error":{"status":422,"detail":"Unable to validate request parameter(s)","meta":{"errors":[{"type":"too_short","loc":["query","q"],"msg":"Search query is required."}]},"code":"VALIDATION"}}'))
+        self.assertEqual("Unauthorized: missing or invalid API key.",provider_reason(b'{"detail":{"error":"Unauthorized: missing or invalid API key."}}'))
+        self.assertEqual("API key not valid. Please pass a valid API key.",provider_reason(b'{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}'))
+        self.assertEqual({"pairs":[]},parse_reply('Here is the list:\n```json\n{"pairs": []}\n```\nThat is all.'))
+        self.assertIsNone(parse_reply("no object here"))
+
+    def test_an_answer_cut_off_at_the_limit_says_so_and_a_wrapper_key_is_lifted(self):
+        from rabbit.engine import tidy
+        cut={"choices":[{"finish_reason":"length","message":{"content":'```json\n{\n  "analysis_artifact": {\n    "key_findings": [\n      {"assertion": "The signal was narrowb'}}],"usage":{"completion_tokens":4096}}
+        provider=Provider({"provider":"openrouter","base_url":self.base,"model":"m","key_env":"","_api_key":"k","max_output_tokens":4096})
+        with patch("rabbit.providers.request_json",return_value=cut):
+            reply=provider.chat("system","content")
+        self.assertTrue(reply["truncated"])
+        self.assertRegex(reply["output"]["format_warning"],r"cut off at the output limit \(4096 tokens\).*Raise Maximum output tokens")
+        whole={"choices":[{"finish_reason":"stop","message":{"content":'```json\n{"analysis_artifact": {"findings": ["one"], "open_questions": []}}\n```'}}],"usage":{}}
+        with patch("rabbit.providers.request_json",return_value=whole):
+            reply=tidy(provider.chat("system","content"),("findings","open_questions"))
+        self.assertFalse(reply["truncated"])
+        self.assertEqual({"findings":["one"],"open_questions":[]},reply["output"])
+        self.assertEqual({"hypothesis":"h","verdict":{"x":1}},tidy({"output":{"hypothesis":"h","verdict":{"x":1}}},("findings",))["output"])
+
+    def test_gemini_lists_every_model_and_speaks_its_own_protocol(self):
+        seen=[]
+        pages={None:{"models":[{"name":"models/gemini-3.5-flash-lite","supportedGenerationMethods":["generateContent"]},{"name":"models/gemini-embedding-001","supportedGenerationMethods":["embedContent"]}],"nextPageToken":"Chlt"},
+               "Chlt":{"models":[{"name":"models/gemini-2.5-pro"},{"name":"models/aqa","supportedGenerationMethods":["generateAnswer"]},{"name":"models/gemini-3.5-flash-lite"}]}}
+        def answer(url,payload=None,headers=None,timeout=120):
+            seen.append((url,payload,headers))
+            if payload is None:
+                return pages[urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("pageToken",[None])[0]]
+            if url.endswith(":embedContent"):
+                return {"embedding":{"values":[-0.022,0.013,0.5]}}
+            return {"candidates":[{"content":{"parts":[{"text":"Thinking about it.","thought":True},{"text":'```json\n{"findings": ["A 72-second signal."]}\n```',"thoughtSignature":"EmAK"}],"role":"model"},"finishReason":"STOP","index":0}],
+                    "usageMetadata":{"promptTokenCount":66,"candidatesTokenCount":77,"totalTokenCount":143},"modelVersion":"gemini-3.5-flash-lite"}
+        base=PROVIDERS["gemini"]["base_url"]
+        settings={"provider":"gemini","base_url":base,"model":"models/gemini-3.5-flash-lite","key_env":"","_api_key":"k","max_output_tokens":300,"embedding_model":"gemini-embedding-001"}
+        with patch("rabbit.providers.request_json",side_effect=answer):
+            provider=Provider(settings)
+            self.assertEqual(["aqa","gemini-2.5-pro","gemini-3.5-flash-lite","gemini-embedding-001"],provider.models())
+            reply=provider.chat("Be careful.","What was recorded?")
+            self.assertEqual([-0.022,0.013,0.5],provider.embed("text"))
+        self.assertEqual([base+"/models?pageSize=1000",base+"/models?pageSize=1000&pageToken=Chlt"],[u for u,_,_ in seen[:2]])
+        url,body,headers=seen[2]
+        self.assertEqual(base+"/models/gemini-3.5-flash-lite:generateContent",url)
+        self.assertEqual({"x-goog-api-key":"k"},headers)
+        self.assertEqual({"systemInstruction":{"parts":[{"text":"Be careful."}]},"contents":[{"role":"user","parts":[{"text":"What was recorded?"}]}],"generationConfig":{"maxOutputTokens":300}},body)
+        self.assertEqual({"findings":["A 72-second signal."]},reply["output"])
+        self.assertEqual(66,reply["usage"]["promptTokenCount"])
+        self.assertEqual((base+"/models/gemini-embedding-001:embedContent",{"content":{"parts":[{"text":"text"}]}}),seen[3][:2])
+        # What Gemini really sends when thinking used the whole budget, and when it refuses.
+        spent={"candidates":[{"content":{},"finishReason":"MAX_TOKENS","index":0}],"usageMetadata":{"promptTokenCount":66,"totalTokenCount":83,"thoughtsTokenCount":17}}
+        with patch("rabbit.providers.request_json",return_value=spent):
+            with self.assertRaisesRegex(ValueError,r"whole output budget \(300 tokens\)"):
+                Provider(settings).chat("s","c")
+        with patch("rabbit.providers.request_json",return_value={"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"}}):
+            with self.assertRaisesRegex(ValueError,"refused the request before answering \\(block reason PROHIBITED_CONTENT\\)"):
+                Provider(settings).chat("s","c")
+        with patch("rabbit.providers.request_json",return_value={"candidates":[{"content":{},"finishReason":"RECITATION"}]}):
+            with self.assertRaisesRegex(ValueError,"finish reason RECITATION"):
+                Provider(settings).chat("s","c")
+        self.assertIn("gemini",self.store.settings()["profiles"])
+
+    def test_switching_connection_brings_its_own_address(self):
+        self.store.save_settings({"provider":"gemini","model":"gemini-x"})
+        self.assertEqual(PROVIDERS["gemini"]["base_url"],self.store.runtime_settings()["base_url"])
+        self.assertEqual("GEMINI_API_KEY",self.store.runtime_settings()["key_env"])
+        self.store.save_settings({"provider":"openrouter","model":"a/b"})
+        runtime=self.store.runtime_settings()
+        self.assertEqual((PROVIDERS["openrouter"]["base_url"],"OPENROUTER_API_KEY","a/b"),(runtime["base_url"],runtime["key_env"],runtime["model"]))
+        self.store.save_settings({"provider":"gemini"})
+        self.assertEqual("gemini-x",self.store.runtime_settings()["model"])
+
+    def test_brave_and_tavily_return_leads_beside_searxng(self):
+        from rabbit.providers import SEARCH_PROVIDERS, search_web, search_kind
+        seen=[]
+        brave={"type":"search","query":{"original":"Wow! signal"},"web":{"type":"search","results":[{"title":"Wow! signal - Wikipedia","url":"https://en.wikipedia.org/wiki/Wow!_signal",
+               "description":"he circled ... comment &quot;<strong>Wow</strong>!&quot; beside it, leading to the event&#x27;s widely used name.","page_age":"2026-11-06T02:58:22","type":"search_result"}]}}
+        tavily={"query":"Wow! signal","follow_up_questions":None,"answer":None,"images":[],"results":[{"url":"https://www.seti.org/news/wow","title":"The Wow! Signal: A Lingering Mystery","content":"Dr. Franck Marchis discussed a paper.","score":0.81,"raw_content":None}]}
+        def answer(url,payload=None,headers=None,timeout=120):
+            seen.append((url,payload,headers))
+            return tavily if payload else brave
+        with patch("rabbit.providers.request_json",side_effect=answer):
+            leads=search_web({"search_provider":"brave","_search_key":"bk"},"Wow! signal")
+            self.assertEqual([{"title":"Wow! signal - Wikipedia","url":"https://en.wikipedia.org/wiki/Wow!_signal","snippet":'he circled ... comment "Wow!" beside it, leading to the event\'s widely used name.'}],leads)
+            leads=search_web({"search_provider":"tavily","_search_key":"tk"},"Wow! signal")
+            self.assertEqual([{"title":"The Wow! Signal: A Lingering Mystery","url":"https://www.seti.org/news/wow","snippet":"Dr. Franck Marchis discussed a paper."}],leads)
+        url,_,headers=seen[0]
+        self.assertTrue(url.startswith("https://api.search.brave.com/res/v1/web/search?q=Wow%21+signal&"))
+        self.assertEqual("bk",headers["X-Subscription-Token"])
+        self.assertNotIn("bk",url)
+        self.assertEqual(("https://api.tavily.com/search",{"query":"Wow! signal","search_depth":"basic","max_results":10},{"Authorization":"Bearer tk"}),seen[1])
+        with self.assertRaisesRegex(ValueError,"Brave Search needs an API key"):
+            search_web({"search_provider":"brave","search_key_env":{"brave":""}},"q")
+        with self.assertRaisesRegex(ValueError,"Choose a search connection"):
+            search_web({"search_provider":"none","search_url":self.base+"/search"},"q")
+        self.assertEqual("searxng",search_kind({"search_url":"http://x/search"}))
+        self.store.save_settings({"search_url":self.base+"/search","search_provider":"none"})
+        self.assertEqual(("none",""),(self.store.settings()["search_provider"],search_kind(self.store.runtime_settings())))
+        self.store.save_settings({"search_provider":"searxng"})
+        self.assertEqual("Test source",search_web({"search_url":self.base+"/search"},"q")[0]["title"])
+        with self.assertRaisesRegex(ValueError,"Brave Search or Tavily"):
+            self.store.save_settings({"search_provider":"bing"})
+        with self.assertRaisesRegex(ValueError,"ends in KEY or TOKEN"):
+            self.store.save_settings({"search_key_env":{"brave":"PATH"}})
+        self.assertEqual("brave",self.store.save_settings({"search_provider":"brave","search_key_env":{"brave":"MY_BRAVE_KEY"}})["search_provider"])
+        self.assertEqual({"brave":"MY_BRAVE_KEY","tavily":"TAVILY_API_KEY"},self.store.settings()["search_key_env"])
+        with patch.dict(os.environ,{"MY_BRAVE_KEY":"from-env"}),patch("rabbit.providers.request_json",side_effect=answer):
+            search_web(self.store.runtime_settings(),"q")
+        self.assertEqual("from-env",seen[-1][2]["X-Subscription-Token"])
+        # Research uses the chosen connection, and what it returns stays a lead until a page is fetched.
+        self.store.save_settings({"search_provider":"tavily"})
+        engine=self.runtime()
+        tavily["results"][0]["url"]=self.base+"/source"
+        with patch.dict(os.environ,{"TAVILY_API_KEY":"tk"}),patch("rabbit.providers.request_json",side_effect=answer):
+            done=self.wait_operation(engine.start(self.i["id"],"research","signal",budget=2,depth=0)["id"])
+        self.assertEqual("Tavily",done["output"][0]["provider"])
+        self.assertIn("not preserved source evidence",done["output"][0]["note"])
+        self.assertEqual(1,len(self.store.list("artifact")))
+        self.assertEqual("tavily",[o for o in self.store.list("operation") if o.get("parent_id")][0]["tool"])
+
+    @unittest.skipUnless(os.name=="nt","Windows credential protection")
+    def test_a_search_key_is_encrypted_tested_and_never_handed_back(self):
+        application=Application(self.temp.name,example=False);self.engine=application.engine
+        seen=[]
+        def answer(url,payload=None,headers=None,timeout=120):
+            seen.append((url,payload,headers))
+            return {"web":{"results":[{"title":"One","url":"https://example.org/1","description":"d"},{"title":"Two","url":"https://example.org/2","description":"d"}]}}
+        with patch("rabbit.providers.request_json",side_effect=answer):
+            typed=application.post("/api/search-test",{"search_provider":"brave","api_key":"typed-secret","key_env":"","query":"harbour plan"})
+            self.assertEqual({"provider":"Brave Search","query":"harbour plan","leads":2,"first":[{"title":"One","url":"https://example.org/1"},{"title":"Two","url":"https://example.org/2"}]},typed)
+            self.assertFalse(self.store.credentials.has("search:brave"))
+            application.post("/api/settings",{"provider":"none","search_provider":"brave","search_api_keys":{"brave":"saved-secret"}})
+            application.post("/api/search-test",{"search_provider":"brave","key_env":""})
+        self.assertEqual(["typed-secret","saved-secret"],[h["X-Subscription-Token"] for _,_,h in seen])
+        self.assertEqual("rabbit hole",urllib.parse.parse_qs(urllib.parse.urlparse(seen[1][0]).query)["q"][0])
+        self.assertEqual("https://api.search.brave.com/res/v1/web/search",self.store.credentials.address("search:brave"))
+        self.assertEqual("saved-secret",self.store.runtime_settings()["_search_key"])
+        self.assertEqual(["brave"],application.credential_state()["saved_search_credentials"])
+        self.assertEqual([],application.credential_state()["saved_credentials"])
+        for text in (self.store.credentials.path.read_text(),json.dumps(self.store.settings()),json.dumps(application.credential_state())):
+            self.assertNotIn("saved-secret",text)
+        self.source()
+        with zipfile.ZipFile(io.BytesIO(archive(self.store,self.i["id"]))) as z:
+            self.assertFalse(any("saved-secret" in z.read(name).decode("utf-8","replace") for name in z.namelist()))
+        with self.assertRaisesRegex(ValueError,"Choose SearXNG, Brave Search or Tavily"):
+            application.post("/api/search-test",{"search_provider":"none"})
+
+    def test_the_tribunal_is_given_the_hypothesis_its_test_and_its_sources(self):
+        long="Opening remarks about the observatory and its staff over many years of work. "*40+"\nThe comets were not in the beam at the time of the detection, the survey team wrote in reply.\n"+"Closing remarks about funding and the later fate of the site. "*40
+        a=self.intake.ingest(self.i["id"],b"Antonio Paris proposed that the hydrogen cloud around two comets produced the signal.","paris.txt","text/plain")
+        b=self.intake.ingest(self.i["id"],long.encode(),"reply.txt","text/plain")
+        c=self.intake.ingest(self.i["id"],b"An unrelated source about the weather on the day, kept in the same investigation.","weather.txt","text/plain")
+        h=self.store.create("hypothesis",self.i["id"],title="A comet caused it",statement="The signal was hydrogen emission from a comet.",
+            falsification="The comets were not in the beam at the time.",support=[a["id"]],challenge=[b["id"]],status="hypothetical")
+        other=self.store.create("investigation",title="Other")
+        self.store.save_settings({"provider":"lmstudio","base_url":self.base,"model":"fixture-model","context_chars":2000})
+        engine=self.runtime()
+        with self.assertRaisesRegex(ValueError,"not part of this investigation"):
+            engine.start(other["id"],"tribunal","x",hypothesis_id=h["id"])
+        real=Provider.chat
+        def chat(provider,system,user):
+            result=real(provider,system,user)
+            if "Compare these independent reviews" in system:
+                result["output"]={"verdict":{"summary":"  The reviews find the test met.\n The reply source says the comets were elsewhere. ","assessment":"unsupported"}}
+            return result
+        with patch.object(Provider,"chat",chat):
+            done=self.wait_operation(engine.start(self.i["id"],"tribunal",h["statement"],hypothesis_id=h["id"],budget=6)["id"])
+        self.assertEqual("complete",done["status"])
+        self.assertEqual(h["id"],done["hypothesis_id"])
+        self.assertEqual("The reviews find the test met. The reply source says the comets were elsewhere.",done["summary"])
+        self.assertEqual("unsupported",done["analysis"]["output"]["assessment"])
+        system=FixtureHandler.calls[0]["body"]["messages"][0]["content"]
+        self.assertIn("what its author says would falsify it",system)
+        brief=json.loads(FixtureHandler.calls[0]["body"]["messages"][1]["content"])
+        self.assertEqual({"id":h["id"],"title":"A comet caused it","statement":"The signal was hydrogen emission from a comet.","what_would_falsify_it":"The comets were not in the beam at the time."},brief["hypothesis"])
+        attached={item["artifact_id"]:item for item in brief["attached_sources"]}
+        self.assertEqual({a["id"]:"supporting",b["id"]:"challenging"},{k:v["attached_as"] for k,v in attached.items()})
+        self.assertTrue(attached[b["id"]]["excerpt_truncated"])
+        self.assertIn("The comets were not in the beam at the time of the detection",attached[b["id"]]["text"])
+        self.assertIn("[…]",attached[b["id"]]["text"])
+        self.assertEqual([c["id"]],[item["artifact_id"] for item in brief["other_sources"]["artifacts"]])
+        self.assertLessEqual(sum(len(item["text"]) for item in brief["attached_sources"]+brief["other_sources"]["artifacts"]),2000)
+        case=json.loads(FixtureHandler.calls[-1]["body"]["messages"][1]["content"])
+        self.assertEqual(5,len(case["reviews"]))
+        self.assertNotIn("raw",json.dumps(case))
+        self.assertEqual("challenging",[s for s in case["attached_sources"] if s["artifact_id"]==b["id"]][0]["attached_as"])
+        self.assertNotIn("text",case["attached_sources"][0])
+        self.assertEqual("hypothetical",self.store.get(h["id"])["status"])
+
+    def test_a_models_suggested_disagreements_are_checked_before_they_are_shown(self):
+        ingest=lambda name,text:self.intake.ingest(self.i["id"],text.encode(),name,"text/plain")
+        one=ingest("annual.txt","Acme Holdings reported revenue of 4.2 million dollars for the 2021 fiscal year.\nThe company employed 310 people at its harbour works in 2021.\nThe harbour works opened in 1962 after three years of building.")
+        two=ingest("press.txt","Revenues of 4.9 million dollars were reported by Acme Holdings for fiscal 2021.\nThe harbour works opened in 1964 after three years of building.\nA spokesperson declined to comment on the staffing figures at the works.")
+        engine=self.runtime()
+        with self.assertRaisesRegex(ValueError,"Connect a model"):
+            engine.start(self.i["id"],"conflicts","Ask a model where sources disagree")
+        self.store.save_settings({"provider":"lmstudio","base_url":self.base,"model":"fixture-model"})
+        lonely=self.store.create("investigation",title="One source")
+        self.intake.ingest(lonely["id"],b"A single source cannot disagree with itself in this sense at all.","only.txt","text/plain")
+        with self.assertRaisesRegex(ValueError,"needs two sources"):
+            engine.start(lonely["id"],"conflicts","Ask")
+        sent=[]
+        def chat(provider,system,user):
+            payload=json.loads(user);sent.append((system,payload))
+            find=lambda words:next(c["id"] for c in payload["claims"] if words in c["statement"])
+            revenue,revenues,staff,opened62,opened64=find("revenue of 4.2"),find("Revenues of 4.9"),find("310 people"),find("opened in 1962"),find("opened in 1964")
+            pairs=[{"a":revenue,"b":revenues,"reason":"The revenue for fiscal 2021 is 4.2 million in one and 4.9 million in the other."},
+                   {"a":revenue,"b":"c999","reason":"Invented claim."},{"a":revenue,"b":staff,"reason":"Same source."},
+                   {"a":opened62,"b":opened64,"reason":"The opening year differs."},{"a":revenues,"b":revenue,"reason":"Said again."},
+                   {"a":staff,"b":revenues,"reason":"  "},{"a":staff,"b":staff,"reason":"Itself."},"not a pair"]
+            return {"output":{"pairs":pairs},"raw":"","usage":{"prompt_tokens":10},"provider":"lmstudio","model":"fixture-model","truncated":False}
+        with patch.object(Provider,"chat",chat):
+            done=self.wait_operation(engine.start(self.i["id"],"conflicts","Ask a model where sources disagree",budget=7)["id"])
+        self.assertEqual("complete",done["status"])
+        self.assertEqual(1,len(sent))
+        self.assertEqual((1,1),(done["options"]["budget"],done["usage"]["requests"]))
+        self.assertIn("cannot both be true",sent[0][0])
+        self.assertEqual(["annual.txt","press.txt"],[s["title"] for s in sent[0][1]["sources"]])
+        self.assertEqual({"s1","s2"},{c["source"] for c in sent[0][1]["claims"]})
+        self.assertEqual((6,6),(done["sent_claims"],done["total_claims"]))
+        self.assertEqual(1,len(done["suggestions"]))
+        kept=done["suggestions"][0]
+        self.assertEqual([one["id"],two["id"]],kept["artifacts"])
+        self.assertTrue(kept["statements"][0].startswith("Acme Holdings reported revenue of 4.2"))
+        self.assertEqual({"named a claim that does not exist":1,"paired two claims from the same source":1,"was already listed as the same sentence with a different number":1,
+                          "repeated an earlier suggestion":1,"gave no reason":1,"paired a claim with itself":1,"was not in the form asked for":1},done["dropped"])
+        self.assertRegex(done["message"],r"suggested 8 pairs: 1 kept, 7 dropped by the checks\. 6 of 6 claims were sent")
+        application=Application(self.temp.name,example=False);application.engine.shutdown.set()
+        state=application.state(self.i["id"])
+        self.assertEqual(1,len(state["conflicts"]))
+        self.assertEqual([kept["id"]],[p["id"] for p in state["suggested_conflicts"]["pairs"]])
+        self.assertEqual(done["dropped"],state["suggested_conflicts"]["dropped"])
+        self.assertEqual({"source-documented"},{c["status"] for c in self.store.list("claim")})
+        text=dossier(self.store,self.i["id"])
+        self.assertIn("## Disagreements suggested by a model",text)
+        self.assertIn("Suggested by a model. Read both passages; this is not a finding.",text)
+        self.assertIn("The model's reason: The revenue for fiscal 2021",text)
+        # Two saved versions of one address are one source, and a reply that is not a list is refused, not shown.
+        from rabbit.conflicts import check, listing
+        records=self.store.list(investigation_id=self.i["id"])
+        payload,handles,total=listing(records,260)
+        self.assertEqual({"s1","s2"},{c["source"] for c in payload["claims"]})
+        self.assertLess(len(handles),total)
+        self.assertEqual(([],{"was not a list of pairs":1}),check({"analysis":"prose"},handles,records))
+        with patch.object(Provider,"chat",lambda *a:{"output":{"analysis":"cut","format_warning":"x"},"raw":"cut","usage":{},"truncated":True}):
+            failed=self.wait_operation(engine.start(self.i["id"],"conflicts","Ask again")["id"])
+        self.assertEqual("failed",failed["status"])
+        self.assertRegex(failed["message"],"cut off at the output limit.*Nothing was added")
+        self.assertEqual([kept["id"]],[p["id"] for p in application.state(self.i["id"])["suggested_conflicts"]["pairs"]])
+
+    def test_a_watch_can_be_edited_and_retired_and_is_checked_once_at_a_time(self):
+        application=Application(self.temp.name,example=False);self.engine=engine=application.engine
+        with self.assertRaisesRegex(ValueError,"starting with http"):
+            application.post("/api/watches",{"investigation_id":self.i["id"],"title":"Bad","urls":["not-a-url"]})
+        watch=application.post("/api/watches",{"investigation_id":self.i["id"],"title":"Harbour","urls":[self.base+"/slow"],"interval_minutes":60})
+        self.store.update(watch["id"],enabled=False)
+        first=application.post("/api/operations",{"investigation_id":self.i["id"],"mode":"monitor","objective":"Harbour","options":{"watch_id":watch["id"]}})
+        self.assertTrue(FixtureHandler.slow_started.wait(3))
+        self.assertEqual(first["id"],self.store.get(watch["id"])["last_operation"])
+        with self.assertRaisesRegex(ValueError,"already being checked"):
+            application.post("/api/operations",{"investigation_id":self.i["id"],"mode":"monitor","objective":"Harbour","options":{"watch_id":watch["id"]}})
+        FixtureHandler.slow_release.set()
+        done=self.wait_operation(first["id"])
+        self.assertRegex(done["message"],r"0 changed sources; 0 failures\. 1 saved for the first time")
+        self.assertEqual(1,len([o for o in self.store.list("operation") if o.get("mode")=="monitor"]))
+        edited=application.post("/api/records/"+watch["id"],{"title":"Harbour plan","urls":[self.base+"/source"," "+self.base+"/second "],"interval_minutes":5})
+        self.assertEqual(("Harbour plan",[self.base+"/source",self.base+"/second"],5),(edited["title"],edited["urls"],edited["interval_minutes"]))
+        from datetime import datetime
+        self.assertEqual(300,round((datetime.fromisoformat(edited["next_run"])-datetime.fromisoformat(edited["last_run"])).total_seconds()))
+        for bad in ({"urls":[]},{"urls":["ftp://example.org/x"]},{"interval_minutes":0},{"title":"  "}):
+            with self.assertRaises(ValueError,msg=bad):
+                application.post("/api/records/"+watch["id"],bad)
+        retired=application.post("/api/records/"+watch["id"],{"retired":True})
+        self.assertTrue(retired["retired"]);self.assertFalse(retired["enabled"])
+        self.assertFalse(engine.watch_due({**retired,"enabled":True,"next_run":""}))
+        with self.assertRaisesRegex(ValueError,"retired"):
+            application.post("/api/operations",{"investigation_id":self.i["id"],"mode":"monitor","objective":"Harbour","options":{"watch_id":watch["id"]}})
+        with self.assertRaisesRegex(ValueError,"retired"):
+            application.post("/api/records/"+watch["id"],{"enabled":True})
+        self.assertEqual("Harbour plan",self.store.get(watch["id"])["title"])
+        self.assertTrue(any(h["snapshot"].get("title")=="Harbour" for h in self.store.history(self.i["id"]) if h["record_id"]==watch["id"]))
+
+
+    def test_research_fetches_only_what_it_was_asked_to(self):
+        self.source(f"The first lead is published at {self.base}/lead and it is worth reading in full.")
+        engine=self.runtime()
+        quiet=self.wait_operation(engine.start(self.i["id"],"research","A question and nothing else",budget=4,depth=1)["id"])
+        self.assertEqual("blocked",quiet["status"])
+        self.assertRegex(quiet["message"],"Nothing was fetched or analysed.*follow the links in your saved sources")
+        self.assertEqual([],FixtureHandler.requests)
+        self.assertEqual(1,len(self.store.list("artifact")))
+        asked=self.wait_operation(engine.start(self.i["id"],"research","Follow the saved links",budget=1,depth=0,follow_saved_links=True)["id"])
+        self.assertEqual("complete",asked["status"])
+        self.assertEqual(["/lead"],FixtureHandler.requests)
+        # Every address failing leaves nothing to read, and the run says so instead of offering findings.
+        failed=self.wait_operation(engine.start(self.i["id"],"ingest","Import",urls=[self.base+"/missing","http://127.0.0.1:9/gone"])["id"])
+        self.assertEqual("failed",failed["status"])
+        self.assertRegex(failed["message"],"None of the 2 addresses could be retrieved")
+        self.assertEqual({self.base+"/missing","http://127.0.0.1:9/gone"},{r["url"] for r in failed["output"]})
+        self.assertRegex(failed["output"][1]["error"],r"Could not reach 127\.0\.0\.1:9")
+        nothing=self.wait_operation(engine.start(self.i["id"],"research","Only a dead address",urls=[self.base+"/missing"],budget=3,depth=0)["id"])
+        self.assertEqual("failed",nothing["status"])
+
+    def test_a_retired_record_is_hidden_everywhere_kept_and_can_be_brought_back(self):
+        application=Application(self.temp.name,example=False);self.engine=engine=application.engine
+        ingest=lambda name,text:self.intake.ingest(self.i["id"],text.encode(),name,"text/plain")
+        log=ingest("log.txt","The observatory recorded the narrow-band signal for 72 seconds on 1977-08-15.\nMara Voss signed the observatory log that night.")
+        reprint=ingest("reprint.txt","The observatory recorded the narrow-band signal for 37 seconds on 1977-08-15.\nPerseid Survey reprinted the log in 1979 without comment.")
+        note=application.post("/api/notes",{"investigation_id":self.i["id"],"title":"Check the tape","body":"Ask for the original tape."})
+        h=application.post("/api/hypotheses",{"investigation_id":self.i["id"],"title":"A copying error","statement":"The reprint miscopied the duration.","support":[reprint["id"]],"challenge":[log["id"]]})
+        edited=application.post("/api/records/"+note["id"],{"body":"Ask the archive for the original tape.","title":"Check the tape"})
+        self.assertEqual("Ask the archive for the original tape.",edited["body"])
+        self.assertTrue(any(x["snapshot"].get("body")=="Ask for the original tape." for x in self.store.history(self.i["id"])))
+        before=application.state(self.i["id"])
+        self.assertEqual((1,[]),(len(before["conflicts"]),before["retired"]))
+        total=len(self.store.list(investigation_id=self.i["id"]))
+        for ident in (reprint["id"],note["id"]):
+            self.assertTrue(application.post("/api/records/"+ident,{"retired":True})["retired"])
+        state=application.state(self.i["id"])
+        kinds=lambda kind:[r for r in state["records"] if r["kind"]==kind]
+        self.assertEqual([log["id"]],[a["id"] for a in kinds("artifact")])
+        self.assertEqual(set(),{c["artifact_id"] for c in kinds("claim")}-{log["id"]})
+        self.assertEqual([],state["conflicts"])
+        self.assertEqual([],kinds("note"))
+        names={e["name"] for e in kinds("entity")}
+        self.assertIn("Mara Voss",names);self.assertNotIn("Perseid Survey",names)
+        self.assertFalse([r for r in kinds("relationship") if reprint["id"] in (r["source"],r["target"])])
+        self.assertEqual(([],[log["id"]]),(kinds("hypothesis")[0]["support"],kinds("hypothesis")[0]["challenge"]))
+        self.assertEqual({(reprint["id"],"artifact","reprint.txt"),(note["id"],"note","Check the tape")},{(r["id"],r["kind"],r["title"]) for r in state["retired"]})
+        self.assertEqual(total,len(self.store.list(investigation_id=self.i["id"])))
+        self.assertTrue((self.store.blobs/reprint["sha256"]).exists())
+        self.assertEqual([log["id"]],[a["artifact_id"] for a in engine.context(self.i["id"])["artifacts"]])
+        self.assertEqual(1,self.store.summaries()[self.i["id"]]["counts"]["artifact"])
+        self.assertEqual(2,self.store.summaries()[self.i["id"]]["counts"]["claim"])
+        self.assertNotIn("note",self.store.summaries()[self.i["id"]]["counts"])
+        self.assertEqual([],self.store.search("reprinted"))
+        self.assertEqual([],self.store.search("tape"))
+        self.assertNotIn("reprint.txt",dossier(self.store,self.i["id"]))
+        self.store.save_settings({"provider":"lmstudio","base_url":self.base,"model":"fixture-model"})
+        with self.assertRaisesRegex(ValueError,"needs two sources"):
+            engine.start(self.i["id"],"conflicts","Ask")
+        brief=engine.brief({"investigation_id":self.i["id"],"hypothesis_id":h["id"],"objective":"x"})
+        self.assertEqual([log["id"]],[s["artifact_id"] for s in brief["attached_sources"]])
+        with self.assertRaisesRegex(ValueError,"immutable"):
+            application.post("/api/records/"+log["id"],{"retired":True,"text":"x"})
+        with self.assertRaisesRegex(ValueError,"Unknown evidence|immutable|retired"):
+            application.post("/api/records/"+self.store.list("claim")[0]["id"],{"retired":True,"status":"nonsense"})
+        application.post("/api/records/"+reprint["id"],{"retired":False})
+        back=application.state(self.i["id"])
+        self.assertEqual(1,len(back["conflicts"]))
+        self.assertEqual([note["id"]],[r["id"] for r in back["retired"]])
+        self.assertEqual({"artifact","claim"},{r["kind"] for r in self.store.search("reprinted")})
+        self.assertIn("Perseid Survey",{r["name"] for r in back["records"] if r["kind"]=="entity"})
+
+    def test_reference_markers_and_lines_of_figures_are_not_disagreements(self):
+        from rabbit.conflicts import signature
+        ingest=lambda name,text:self.intake.ingest(self.i["id"],text.encode(),name,"text/plain")
+        ingest("titanic.txt","Coordinates: 41°43′57″N 49°56′49″W / 41.73250°N 49.94694°W / 41.73250; -49.94694\n"
+               "The estimates of the dead vary between 1,490 and 1,635, the British inquiry said.[245]\n"
+               "The wreck lies at a depth of about 12,500 feet off the coast of Newfoundland.[a][n 5]")
+        ingest("sinking.txt","Coordinates: 41°43′32″N 49°56′49″W / 41.72556°N 49.94694°W / 41.72556; -49.94694\n"
+               "The estimates of the dead vary between 1,490 and 1,635, the British inquiry said.[276]\n"
+               "The wreck lies at a depth of about 12,415 feet off the coast of Newfoundland.[9][note 2]")
+        found=find_conflicts(self.store.list(investigation_id=self.i["id"]))
+        self.assertEqual(1,len(found))
+        self.assertEqual([{"position":0,"a":"12,500","b":"12,415"}],found[0]["differences"])
+        self.assertEqual(signature("It sank in 1912.[245] [citation needed]"),signature("It sank in 1912.[7]"))
+        self.assertEqual(2,len(self.store.list("location")))
+        views=(Path(__file__).resolve().parents[1]/"web"/"views.js").read_text(encoding="utf-8")
+        self.assertIn(r"\[\s*(?:\d+|[a-z]{1,2}|(?:n|note|nb|lower-alpha)\s*\d+|citation needed)\s*\]",views)
+
+    def test_search_needs_every_word_counts_and_names_where_a_result_is_from(self):
+        application=Application(self.temp.name,example=False);application.engine.shutdown.set()
+        self.source("Charles Lightoller was the second officer aboard the ship that night. Charles Joughin was the chief baker of the ship and survived. Herbert Lightoller is not in the crew list at all, the inquiry found.\n"+"\n".join(f"Officer number {n} gave evidence to the inquiry about the lifeboats." for n in range(130)))
+        both,total=self.store.search("Charles Lightoller",count=True)
+        self.assertEqual({"claim","artifact","entity"},{r["kind"] for r in both})
+        self.assertEqual(["Charles Lightoller was the second officer aboard the ship that night."],[r["statement"] for r in both if r["kind"]=="claim"])
+        self.assertEqual(len(both),total)
+        many,total=self.store.search("inquiry lifeboats",count=True)
+        self.assertEqual((100,131),(len(many),total))
+        server=ThreadingHTTPServer(("127.0.0.1",0),make_handler(application))
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        try:
+            base=f"http://127.0.0.1:{server.server_port}"
+            data=json.load(urllib.request.urlopen(base+"/api/search?q=Charles+Lightoller&investigation_id="+self.i["id"]))
+            claim=[r for r in data["results"] if r["kind"]=="claim"][0]
+            self.assertEqual(("source.txt","Test inquiry",3),(claim["source_title"],claim["investigation_title"],data["total"]))
+            self.assertEqual(131,json.load(urllib.request.urlopen(base+"/api/search?q=inquiry+lifeboats"))["total"])
+            archive_name=urllib.request.urlopen(base+"/api/export/"+self.i["id"]).headers["Content-Disposition"]
+            self.assertIn("Test%20inquiry.rabbit.zip",archive_name)
+        finally:
+            server.shutdown();server.server_close()
+        from app import file_name
+        self.assertEqual("Who paid .. the 2019 audit.dossier.md",file_name(' Who paid/..\\the "2019" audit? ',"dossier.md"))
+        self.assertEqual("investigation.rabbit.zip",file_name("///","rabbit.zip"))
+
+    def test_small_things_found_by_using_it(self):
+        application=Application(self.temp.name,example=False);application.engine.shutdown.set()
+        for body in ({"text":"   \n\t "},{"text":""},{"data":""}):
+            with self.assertRaisesRegex(ValueError,"nothing to save yet|file is empty"):
+                application.post("/api/ingest",{"investigation_id":self.i["id"],"name":"blank.txt",**body})
+        for junk in (b"this is not a zip file",b"PK\x03\x04broken"):
+            with self.assertRaisesRegex(ValueError,"not a RABBIT//HOLE archive.*Nothing was imported"):
+                application.post("/api/import-archive",{"data":base64.b64encode(junk).decode()})
+        empty=io.BytesIO()
+        with zipfile.ZipFile(empty,"w") as z:
+            z.writestr("readme.txt","no investigation here")
+        with self.assertRaisesRegex(ValueError,"not a RABBIT//HOLE archive"):
+            application.post("/api/import-archive",{"data":base64.b64encode(empty.getvalue()).decode()})
+        self.assertEqual(1,len(self.store.list("investigation")))
+        citation="Ballard, Robert D. (1987). The Discovery of the Titanic. New York: Warner Books. "*3+"Retrieved 4 March 2011 from the archive of the Marine Museum; see also the 1912 inquiry transcripts held there. "+"Further reading follows in the next entry of this long list. "*3
+        a=self.source(citation)
+        titles={e["date"]:e["title"] for e in self.store.list("event")}
+        self.assertLessEqual(max(map(len,titles.values())),200)
+        self.assertIn("1912 inquiry transcripts",titles["1912"])
+        self.assertTrue(titles["1912"].startswith("… "))
+        page=b'<main><div role="note" class="hatnote navigation-not-searchable">This article is about the ship. For the film, see Titanic (1997 film).</div><p>The ship sank in 1912 after striking an iceberg on her maiden voyage.</p><table><tr><th>Capacity</th><td>2,453 passengers</td></tr></table></main>'
+        text=extract(page,"ship.html","text/html")[0]
+        self.assertNotIn("For the film",text)
+        self.assertIn("Capacity\t2,453 passengers",text)
 
 
 if __name__ == "__main__":

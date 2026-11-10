@@ -5,12 +5,12 @@ import re
 import zipfile
 
 from . import conflicts
-from .store import now
+from .store import now, visible
 
 
 def dossier(store, investigation_id):
     investigation = store.get(investigation_id)
-    records = store.list(investigation_id=investigation_id)
+    records = visible(store.list(investigation_id=investigation_id))  # what was retired stays out of the dossier
     groups = {}
     for record in records:
         groups.setdefault(record["kind"], []).append(record)
@@ -36,6 +36,15 @@ def dossier(store, investigation_id):
             lines += [f"- {titles.get(pair['artifacts'][0], pair['artifacts'][0])}: {pair['statements'][0]}",
                       f"  {titles.get(pair['artifacts'][1], pair['artifacts'][1])}: {pair['statements'][1]}",
                       "  Differs: " + "; ".join(f"{d['a']} / {d['b']}" for d in pair["differences"])]
+    asked = conflicts.suggested(records)
+    if asked and asked["pairs"]:
+        titles = {a["id"]: a["title"] for a in groups.get("artifact", [])}
+        lines += ["", "## Disagreements suggested by a model", "",
+                  f"{conflicts.SUGGESTED} Asked of {asked['model'] or 'a model'}; each pair was checked to name two claims from different sources.", ""]
+        for pair in asked["pairs"]:
+            lines += [f"- {titles.get(pair['artifacts'][0], pair['artifacts'][0])}: {pair['statements'][0]}",
+                      f"  {titles.get(pair['artifacts'][1], pair['artifacts'][1])}: {pair['statements'][1]}",
+                      f"  The model's reason: {pair['reason']}"]
     lines += ["", "## Entities and identity candidates", ""]
     lines += [f"- {e['name']} — {e.get('entity_type', 'unclassified')}; {e['status']}" for e in groups.get("entity", [])]
     lines += ["", "## Timeline (source date mentions)", ""]
@@ -73,8 +82,11 @@ def archive(store, investigation_id):
 
 
 def restore(store, raw):
-    with store.transaction():
-        return _restore(store, raw)
+    try:
+        with store.transaction():
+            return _restore(store, raw)
+    except (zipfile.BadZipFile, KeyError, json.JSONDecodeError, UnicodeDecodeError):
+        raise ValueError("That file is not a RABBIT//HOLE archive. Choose a .rabbit.zip file made with Export, Complete research archive. Nothing was imported.") from None
 
 
 def _restore(store, raw):

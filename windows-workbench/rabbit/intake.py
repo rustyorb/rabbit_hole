@@ -24,38 +24,59 @@ class PageText(HTMLParser):
     Site menus, the page banner and the page footer are left out as well: their words are the
     site's, not the source's, and they would otherwise turn into name candidates and research
     leads. A header or footer inside an article, main or section belongs to the content and stays.
+    When the page marks its main content, only that is read. A list made of nothing but links to
+    the same page in other languages is a menu too, wherever the page puts it.
+
+    Line breaks in the markup are spaces, as a browser shows them; lines end where blocks do.
     """
     INERT = {"script", "style", "noscript", "svg", "template"}
     VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
     CONTENT = {"article", "main", "section"}
     SITE_ROLES = {"navigation", "banner", "contentinfo", "search"}
+    BLOCKS = {"p", "div", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr", "section", "article", "main", "aside",
+              "header", "footer", "blockquote", "pre", "ul", "ol", "dl", "dt", "dd", "table", "caption", "figure", "figcaption"}
 
-    def __init__(self):
+    def __init__(self, main_only=False):
         super().__init__()
         self.parts, self.links = [], []
-        self.open = []  # (tag, leaves text out, is site furniture) for every open element
-        self.hidden = 0
-        self.furniture = 0
-        self.headline = 0
+        self.open = []  # (tag, leaves text out, is site furniture, is the main content, is a language link) per open element
+        self.hidden = self.furniture = self.headline = self.main = self.language = self.pre = 0
+        self.main_only = main_only
+        self.lists = []  # open lists: where they start in parts and links, their items, language links and other text
         self.left_out_furniture = False
         self.in_title = False
         self.title = ""
 
     def handle_starttag(self, tag, attrs):
         attributes = dict(attrs)
-        furniture = (tag == "nav" or attributes.get("role") in self.SITE_ROLES or
-                     (tag in {"header", "footer"} and not any(name in self.CONTENT for name, _, _ in self.open)))
+        # A hatnote ("This article is about…, for … see …") points around the site; it is not what the source says.
+        furniture = (tag == "nav" or attributes.get("role") in self.SITE_ROLES or "hatnote" in (attributes.get("class") or "").split() or
+                     (tag in {"header", "footer"} and not any(entry[0] in self.CONTENT for entry in self.open)))
         hides = tag in self.INERT or furniture
+        main = tag == "main" or attributes.get("role") == "main"
+        language = tag == "a" and bool(attributes.get("hreflang"))
         if tag not in self.VOID:
-            self.open.append((tag, hides, furniture))
+            self.open.append((tag, hides, furniture, main, language))
             self.hidden += hides
             self.furniture += furniture
             self.headline += tag == "h1"
+            self.main += main
+            self.language += language
+            self.pre += tag == "pre"
         if tag == "title" and not self.hidden and not self.title:
             self.in_title = True
-        if tag in {"p", "div", "br", "h1", "h2", "h3", "li", "tr", "section"}:
+        if tag in {"ul", "ol"} and not self.hidden:
+            self.lists.append({"depth": len(self.open), "parts": len(self.parts), "links": len(self.links),
+                               "items": 0, "language": 0, "other": 0})
+        elif self.lists and not self.hidden:
+            self.lists[-1]["items"] += tag == "li"
+            for entry in self.lists:
+                entry["language"] += language
+        if tag in self.BLOCKS:
             self.parts.append("\n")
-        if tag == "a" and not self.hidden:
+        elif tag in {"td", "th"}:
+            self.parts.append("\t")  # the cells of a row stay on its line, apart
+        if tag == "a" and not self.hidden and not (self.main_only and not self.main):
             href = attributes.get("href", "")
             if href:
                 self.links.append(href)
@@ -63,23 +84,53 @@ class PageText(HTMLParser):
     def handle_endtag(self, tag):
         for index in range(len(self.open) - 1, -1, -1):
             if self.open[index][0] == tag:
-                self.hidden -= sum(hides for _, hides, _ in self.open[index:])
-                self.furniture -= sum(furniture for _, _, furniture in self.open[index:])
-                self.headline -= sum(name == "h1" for name, _, _ in self.open[index:])
+                closing = self.open[index:]
+                self.hidden -= sum(entry[1] for entry in closing)
+                self.furniture -= sum(entry[2] for entry in closing)
+                self.headline -= sum(entry[0] == "h1" for entry in closing)
+                self.main -= sum(entry[3] for entry in closing)
+                self.language -= sum(entry[4] for entry in closing)
+                self.pre -= sum(entry[0] == "pre" for entry in closing)
                 del self.open[index:]
+                while self.lists and self.lists[-1]["depth"] > len(self.open):
+                    self.close_list(self.lists.pop())
                 break
         if tag == "title":
             self.in_title = False
-        if tag in {"p", "div", "li", "tr"}:
+        if tag in self.BLOCKS:
             self.parts.append("\n")
+
+    def close_list(self, entry):
+        # Three or more items, each a link to this page in another language, and no other words: a language menu.
+        if entry["items"] >= 3 and entry["language"] >= entry["items"] and not entry["other"]:
+            del self.parts[entry["parts"]:]
+            del self.links[entry["links"]:]
+            self.left_out_furniture = True
 
     def handle_data(self, data):
         if self.in_title:
             self.title += data
-        if not self.hidden or (self.headline and self.hidden == self.furniture):
-            self.parts.append(data)  # the main headline is content wherever the page puts it
-        elif self.furniture and data.strip():
+        outside = self.main_only and not self.main
+        if (not self.hidden and not outside) or (self.headline and self.hidden == self.furniture):
+            # the main headline is content wherever the page puts it
+            if not self.language:
+                for entry in self.lists:
+                    entry["other"] += len(data.strip())
+            self.parts.append(data if self.pre else re.sub(r"\s+", " ", data))
+        elif (self.furniture or outside) and data.strip():
             self.left_out_furniture = True
+
+
+def read_page(text):
+    """A parsed page. When it marks its main content, only that is read, unless that turns out to be empty."""
+    if re.search(r"<main[\s>]|role\s*=\s*[\"']main[\"']", text, re.I):
+        parser = PageText(main_only=True)
+        parser.feed(text)
+        if any(part.strip() for part in parser.parts):
+            return parser
+    parser = PageText()
+    parser.feed(text)
+    return parser
 
 
 def fetch(url, timeout=25):
@@ -97,6 +148,11 @@ def fetch(url, timeout=25):
         message = f"Source retrieval failed (HTTP {error.code}: {error.reason})."
         error.close()
         raise ValueError(message) from None
+    except (urllib.error.URLError, TimeoutError) as error:
+        host = urllib.parse.urlparse(url).netloc
+        if isinstance(getattr(error, "reason", error), TimeoutError):
+            raise ValueError(f"{host} did not answer within {timeout} seconds. Try again later.") from None
+        raise ValueError(f"Could not reach {host} ({getattr(error, 'reason', error)}). Check the address and your connection.") from None
 
 
 def extract(raw, name, mime):
@@ -149,11 +205,10 @@ def extract(raw, name, mime):
     else:
         text = raw.decode("utf-8-sig", errors="replace")
         if "html" in mime or extension in {".html", ".htm"}:
-            parser = PageText()
-            parser.feed(text)
+            parser = read_page(text)
             text = "\n".join(line.strip() for line in "".join(parser.parts).splitlines() if line.strip())
             details.update(method="html, without site menus, banner and footer" if parser.left_out_furniture else "html",
-                           links=parser.links, title=parser.title.strip())
+                           links=parser.links, title=" ".join(parser.title.split()))
         pages = [text]
     segments, offset = [], 0
     for page, text in enumerate(pages, 1):
@@ -210,7 +265,7 @@ class Intake:
         iid, text = artifact["investigation_id"], artifact["text"]
         old_entities = {e["name"].casefold(): e for e in self.store.list("entity", iid)}
         names, counts = {}, {}
-        pattern = r"\b(?:[A-Z][\w’-]+(?:[ \t]+(?:of|the|and|de))?[ \t]+){1,4}[A-Z][\w’-]+\b|\b[A-Z][A-Z0-9-]{2,}\b"
+        pattern = r"\b(?:[A-Z][\w’-]+(?: +(?:of|the|and|de))? +){1,4}[A-Z][\w’-]+\b|\b[A-Z][A-Z0-9-]{2,}\b"  # a tab parts two cells
         for match in re.finditer(pattern, text):
             name = re.sub(r"\s+", " ", match.group()).strip()
             names.setdefault(name.casefold(), (name, match.start(), match.end()))
@@ -242,7 +297,7 @@ class Intake:
                 date=match.group(), precision="day" if len(match.group()) == 10 else "year",
                 artifact_id=artifact["id"], anchor=self.anchor(artifact, match.start(), match.end()),
                 status="source-documented", interpretation="Date mention; event meaning needs review.")
-        for match in re.finditer(r"(?<![\d.])(-?\d{1,2}\.\d{2,})\s*,\s*(-?\d{1,3}\.\d{2,})(?![\d.])", text):
+        for match in re.finditer(r"(?<![\d.])(-?\d{1,2}\.\d{2,})\s*[,;]\s*(-?\d{1,3}\.\d{2,})(?![\d.])", text):
             lat, lon = map(float, match.groups())
             if -90 <= lat <= 90 and -180 <= lon <= 180:
                 self.store.create("location", iid, title=match.group(), latitude=lat, longitude=lon,
@@ -251,7 +306,16 @@ class Intake:
 
     @staticmethod
     def context(text, start, end):
-        return text[max(0, text.rfind("\n", 0, start) + 1):min(len(text), text.find("\n", end) if "\n" in text[end:] else end + 100)][:250]
+        """The sentence a date stands in, not the whole line: a long citation is cut to the words around its date."""
+        first = max(0, text.rfind("\n", 0, start) + 1)
+        last = min(len(text), text.find("\n", end) if "\n" in text[end:] else end + 100)
+        if last - first <= 180:
+            return text[first:last]
+        left = max(first, start - 90)
+        left = max((text.rfind(mark, left, start) + len(mark) for mark in (". ", "; ", "? ", "! ") if text.rfind(mark, left, start) >= 0), default=left)
+        right = min(last, max(end + 90, left + 180))
+        stop = min((text.find(mark, end, right) + 1 for mark in (". ", "; ", "? ", "! ") if text.find(mark, end, right) >= 0), default=right)
+        return ("" if left == first else "… ") + text[left:stop].strip() + ("" if stop >= last else " …")
 
     @staticmethod
     def anchor(artifact, start, end):

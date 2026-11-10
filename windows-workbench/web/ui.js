@@ -1,7 +1,14 @@
 export const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export const label = record => record?.title || record?.name || record?.statement || record?.relation?.replaceAll('_',' ') || (record?.kind ? `${record.kind} record` : 'Investigation updated');
 export const date = value => value ? new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'}).format(new Date(value)) : 'Not yet';
-export const short = (text, length=95) => String(text || '').length > length ? String(text).slice(0,length-1)+'…' : String(text || '');
+// Cut by what a reader sees as one character, so an emoji or an accented letter is never split in two.
+const segmenter = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, {granularity:'grapheme'}) : null;
+export const short = (text, length=95) => {
+  const value = String(text || '');
+  if (value.length <= length) return value;
+  const parts = segmenter ? Array.from(segmenter.segment(value), part => part.segment) : Array.from(value);
+  return parts.length > length ? parts.slice(0, length-1).join('') + '…' : value;
+};
 export const badge = status => `<span class="badge ${esc(status)}">${esc(String(status || 'unresolved').replaceAll('-', ' '))}</span>`;
 export const button = (action, text, symbol='', cls='') => `<button type="button" data-action="${action}" class="${cls}">${symbol ? icon(symbol) : ''}<span>${esc(text)}</span></button>`;
 const paths = {
@@ -22,7 +29,9 @@ const paths = {
 };
 export const icon = name => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name] || paths.file}"/></svg>`;
 export async function api(path, body) {
-  const response = await fetch(path, body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  let response;
+  try { response = await fetch(path, body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)}); }
+  catch { throw Object.assign(new Error('The app’s server is not running, so nothing can be read or saved. Start it again (RABBIT-HOLE in the Start menu, or start.cmd in its folder), then reload this page.'), {offline:true}); }
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
   return data;
@@ -31,7 +40,7 @@ export function toast(message, error=false) {
   const element=document.querySelector('#toast'); element.textContent=message; element.className=error?'visible error':'visible';
   clearTimeout(toast.timer); toast.timer=setTimeout(()=>element.className='',6500);
 }
-export function empty(title, text, action='drop', actionLabel='Add evidence') {
+export function empty(title, text, action='drop', actionLabel='Add sources') {
   return `<div class="empty">${icon(action==='drop'?'drop':'graph')}<h2>${esc(title)}</h2><p>${esc(text)}</p>${action?button(action,actionLabel,'plus','primary'):''}</div>`;
 }
 export function jsonView(value) {
