@@ -1,6 +1,6 @@
 import { classifyClaim, normalizeProposition } from "./epistemic.js";
 import { analyzeGraph } from "./graph.js";
-import { assessCitations } from "./lineage.js";
+import { assessCitations, sourceGroups } from "./lineage.js";
 import { buildRanker } from "./rank.js";
 import type { MatchGrade } from "./rank.js";
 import { DEFAULT_FRONTIER_POLICY } from "./types.js";
@@ -83,6 +83,10 @@ export function project(events: StoredEvent[], asOf?: AsOf): Fold {
     apply(fold, event);
   }
 
+  // A tombstoned artifact takes what was read from it out of view too: a claim or entity cannot
+  // stay anchored to a source that is no longer in the dossier. Restoring the artifact brings them back.
+  for (const claim of fold.claims.values()) if (fold.hidden.has(claim.artifactId)) fold.hidden.add(claim.id);
+  for (const entity of fold.entities.values()) if (fold.hidden.has(entity.artifactId)) fold.hidden.add(entity.id);
   for (const id of fold.hidden) {
     fold.artifacts.delete(id);
     fold.entities.delete(id);
@@ -143,6 +147,7 @@ export function dossierFrom(events: StoredEvent[], investigationId: string, asOf
   const identityCandidates = candidates(entities, activeMerges);
 
   const artifactText = new Map(artifacts.map((artifact) => [artifact.id, artifact] as const));
+  const sourceOf = lineageOf(artifacts, relationships);
   const claims: Claim[] = bareClaims.map((claim) => ({
     ...claim,
     locator: locatorFor(artifactText.get(claim.artifactId), claim.start),
@@ -151,6 +156,7 @@ export function dossierFrom(events: StoredEvent[], investigationId: string, asOf
       {
         claims: bareClaims.map((item) => ({ id: item.id, text: item.text, artifactId: item.artifactId })),
         contradictions: activeContradictions,
+        sourceOf,
       },
     ),
   }));
@@ -195,7 +201,7 @@ export function dossierFrom(events: StoredEvent[], investigationId: string, asOf
     .map((rel) => ({ fromId: rel.fromId, toId: rel.toId }));
 
   const watches = fold.watches.filter((item) => item.investigationId === investigationId);
-  const openQuestions = questions(claims, identityCandidates, artifacts);
+  const openQuestions = questions(claims, identityCandidates, artifacts, new Set(activeMerges.flatMap((merge) => merge.entityIds)));
   const echoes = echoesFor(fold, investigationId, { artifacts, entities, claims });
   const agentCampaigns = fold.campaigns.filter((item) => item.investigationId === investigationId);
   const frontierPolicy: FrontierPolicy = fold.policies.get(investigationId) ?? {
@@ -215,7 +221,7 @@ export function dossierFrom(events: StoredEvent[], investigationId: string, asOf
     watches,
     frontierSchedule: fold.frontierSchedules.get(investigationId) ?? null,
     frontierPolicy,
-    opportunities: rankOpportunities({ artifacts, claims, watches, openQuestions, echoes, agentCampaigns, frontierPolicy }),
+    opportunities: rankOpportunities({ artifacts, entities, claims, watches, openQuestions, echoes, agentCampaigns, frontierPolicy }),
     briefings: fold.briefings.filter((item) => item.investigationId === investigationId),
     agentCampaigns,
     identityCandidates,
@@ -233,6 +239,17 @@ export function dossierFrom(events: StoredEvent[], investigationId: string, asOf
 
 const OPPORTUNITY_COOLDOWN_MS = 6 * 3_600_000;
 
+/** Whether the policy's host list covers this URL: an empty list means any host, an entry covers its subdomains. */
+export function policyAllowsHost(policy: Pick<FrontierPolicy, "allowedHosts">, url: string): boolean {
+  if (policy.allowedHosts.length === 0) return true;
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return policy.allowedHosts.some((allowed) => host === allowed.toLowerCase() || host.endsWith(`.${allowed.toLowerCase()}`));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Research opportunity ranking. Score = expected information gain of the kind of
  * work, minus a novelty penalty when the subject was campaigned recently, plus a
@@ -241,6 +258,7 @@ const OPPORTUNITY_COOLDOWN_MS = 6 * 3_600_000;
 export function rankOpportunities(
   input: {
     artifacts: Artifact[];
+    entities: Entity[];
     claims: Claim[];
     watches: WatchTarget[];
     openQuestions: OpenQuestion[];
@@ -256,15 +274,7 @@ export function rankOpportunities(
     const at = Date.parse(campaign.recordedAt);
     lastCampaign.set(campaign.subjectId, Math.max(lastCampaign.get(campaign.subjectId) ?? 0, at));
   }
-  const hostAllowed = (url: string) => {
-    if (policy.allowedHosts.length === 0) return true;
-    try {
-      const host = new URL(url).hostname.toLowerCase();
-      return policy.allowedHosts.some((allowed) => host === allowed.toLowerCase() || host.endsWith(`.${allowed.toLowerCase()}`));
-    } catch {
-      return false;
-    }
-  };
+  const hostAllowed = (url: string) => policyAllowsHost(policy, url);
   const items: Opportunity[] = [];
   const add = (item: Omit<Opportunity, "score" | "reasons" | "automatic"> & { base: number; reasons: string[] }) => {
     const reasons = [...item.reasons];
@@ -293,8 +303,12 @@ export function rankOpportunities(
     items.push({ kind: item.kind, subjectId: item.subjectId, target: item.target, label: item.label, objective: item.objective, score, reasons, automatic });
   };
 
+  // A watch outlives its subject on the ledger. One whose subject is tombstoned is not work:
+  // there is nothing in the dossier to burrow, and it comes back when the subject is restored.
+  const watchable = new Set([...input.claims.map((item) => item.id), ...input.entities.map((item) => item.id)]);
   for (const watch of input.watches) {
     const artifact = input.artifacts.find((item) => item.id === watch.subjectId);
+    if (!artifact && !watchable.has(watch.subjectId)) continue;
     if (artifact?.sourceUrl) {
       const dependent = input.claims.filter((claim) => claim.artifactId === artifact.id).length;
       add({
@@ -448,10 +462,15 @@ export function echoesFor(
       (item) => item.investigationId === other.id && otherIds.has(item.claimId) && otherIds.has(item.otherClaimId),
     );
     const bare = otherClaims.map((item) => ({ id: item.id, text: item.text, artifactId: item.artifactId }));
+    // The other investigation's label is derived the way its own dossier derives it, lineage included.
+    const otherSourceOf = lineageOf(
+      [...fold.artifacts.values()].filter((artifact) => artifact.investigationId === other.id),
+      fold.relationships.filter((rel) => rel.investigationId === other.id),
+    );
     for (const claim of otherClaims) {
       const match = byProposition.get(normalizeProposition(claim.text));
       if (!match) continue;
-      const there = classifyClaim({ id: claim.id, text: claim.text, artifactId: claim.artifactId }, { claims: bare, contradictions: otherContradictions }).status;
+      const there = classifyClaim({ id: claim.id, text: claim.text, artifactId: claim.artifactId }, { claims: bare, contradictions: otherContradictions, sourceOf: otherSourceOf }).status;
       push({
         kind: "claim",
         label: match.text,
@@ -781,7 +800,6 @@ function candidates(entities: Entity[], merges: MergeState[]): IdentityCandidate
   const merged = new Set(merges.filter((merge) => merge.active).flatMap((merge) => merge.entityIds));
   const groups = new Map<string, Entity[]>();
   for (const entity of entities) {
-    if (merged.has(entity.id)) continue;
     const key = entity.name.toLowerCase();
     const list = groups.get(key) ?? [];
     list.push(entity);
@@ -789,6 +807,9 @@ function candidates(entities: Entity[], merges: MergeState[]): IdentityCandidate
   }
   const found: IdentityCandidate[] = [];
   for (const group of groups.values()) {
+    // A name is settled only while every mention of it is inside a recorded merge. A mention filed
+    // after the merge reopens it, listed with the merged mentions so one merge can cover them all.
+    if (group.every((entity) => merged.has(entity.id))) continue;
     const artifactIds = [...new Set(group.map((entity) => entity.artifactId))];
     if (artifactIds.length < 2) continue;
     const first = group[0];
@@ -802,7 +823,7 @@ function candidates(entities: Entity[], merges: MergeState[]): IdentityCandidate
   return found;
 }
 
-function questions(claims: Claim[], identityCandidates: IdentityCandidate[], artifacts: Artifact[]): OpenQuestion[] {
+function questions(claims: Claim[], identityCandidates: IdentityCandidate[], artifacts: Artifact[], mergedEntityIds: Set<string>): OpenQuestion[] {
   const found: OpenQuestion[] = [];
   const byId = new Map(claims.map((claim) => [claim.id, claim]));
   const pairs = new Set<string>();
@@ -848,12 +869,16 @@ function questions(claims: Claim[], identityCandidates: IdentityCandidate[], art
   }
 
   for (const candidate of identityCandidates) {
-    const subjectId = candidate.entityIds[0];
+    const outside = candidate.entityIds.filter((id) => !mergedEntityIds.has(id));
+    const subjectId = outside[0];
     if (!subjectId) continue;
     found.push({
       id: `question-${candidate.label.toLowerCase()}`,
       kind: "identity",
-      text: `${candidate.label} appears in ${candidate.artifactIds.length} fragments and has not been merged.`,
+      text:
+        outside.length === candidate.entityIds.length
+          ? `${candidate.label} appears in ${candidate.artifactIds.length} fragments and has not been merged.`
+          : `${candidate.label} appears in ${candidate.artifactIds.length} fragments; ${outside.length} mention${outside.length === 1 ? " is" : "s are"} outside the recorded merge.`,
       subjectId,
       target: null,
       resolution: "Confirm the mentions refer to one subject, then merge; or record why they differ.",
@@ -884,8 +909,20 @@ function questions(claims: Claim[], identityCandidates: IdentityCandidate[], art
   return found;
 }
 
+/** Artifact id -> source group for one investigation: citations, supersessions and a shared source URL join artifacts. */
+function lineageOf(artifacts: Artifact[], relationships: Relationship[]): Map<string, string> {
+  return sourceGroups(
+    artifacts.map((artifact) => ({ id: artifact.id, sourceKey: artifact.sourceUrl ? canonicalUrl(artifact.sourceUrl) : null })),
+    relationships.filter((rel) => rel.kind === "cites" || rel.kind === "supersedes").map((rel) => ({ fromId: rel.fromId, toId: rel.toId })),
+  );
+}
+
+/** Scheme and host are case-insensitive; the path is not, so it is kept as written. */
 function canonicalUrl(raw: string): string {
-  return raw.replace(/[.,;:!?)\]]+$/, "").replace(/\/+$/, "").toLowerCase();
+  return raw
+    .replace(/[.,;:!?)\]]+$/, "")
+    .replace(/\/+$/, "")
+    .replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, (origin) => origin.toLowerCase());
 }
 
 function snippet(text: string, needle: string): string {

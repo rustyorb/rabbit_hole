@@ -71,6 +71,59 @@ describe("campaign control", () => {
     expect((await (await postJson(app, "/api/campaigns/nope/stop", {})).json()) as { error: string }).toMatchObject({ error: "not_found" });
   });
 
+  test("a burrow or a tribunal that finishes after the ledger cap is spent still returns its traces, marked as not recorded", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "rh-campaigns-"));
+    const store = openStore({ dbPath: path.join(dir, "ledger.sqlite"), blobDir: path.join(dir, "blobs") });
+    open.push(store);
+    const investigation = store.openInvestigation("Cap", 8);
+    const text = "Northline Instruments shipped the Kite-4 relay to Harbor Station on 12 March 1978.";
+    const filed = store.ingestDocument({
+      investigationId: investigation.id,
+      title: "Memo",
+      mediaType: "text/plain",
+      filename: null,
+      bytes: Buffer.from(text),
+      text,
+      validFrom: null,
+      extraction: { claims: [{ text, start: 0, end: text.length }], entities: [], mentions: [] },
+    });
+    // Plans one task, then searches on every turn until it is told to stop.
+    let calls = 0;
+    const model: LanguageModel = {
+      id: "scripted",
+      async complete(input) {
+        calls += 1;
+        if (/planner agent/.test(input.system)) return JSON.stringify({ action: "finish", tasks: [{ role: "investigator", objective: "Keep searching the Kite-4 relay shipment." }], findings: [], uncertainty: "", nextActions: [] });
+        if (/Do not call a tool/.test(input.messages[input.messages.length - 1]?.content ?? "")) return JSON.stringify({ action: "finish", findings: [], uncertainty: "Out of turns.", nextActions: [] });
+        return JSON.stringify({ action: "tool", tool: "search", input: { query: "Kite-4" } });
+      },
+    };
+    const app = createApp(store, { model });
+    const launch = { subjectId: filed.claimIds[0], depth: 1, maxTurns: 6, maxToolCalls: 6 };
+
+    const burrow = await postJson(app, `/api/investigations/${investigation.id}/burrow`, launch);
+    expect(burrow.status).toBe(200);
+    const spent = (await burrow.json()) as { recorded: boolean; traces: { role: string; toolCalls: number }[]; branches: unknown[] };
+    expect(spent.recorded).toBe(false);
+    expect(spent.traces.map((trace) => trace.role)).toEqual(["planner", "investigator"]);
+    expect(spent.traces[1]!.toolCalls).toBeGreaterThan(0);
+    expect(spent.branches).toHaveLength(1);
+    expect(calls).toBeGreaterThan(1);
+    expect(store.readInvestigation(investigation.id)!.agentCampaigns).toHaveLength(0);
+
+    const tribunal = await postJson(app, `/api/investigations/${investigation.id}/tribunal`, { claimId: filed.claimIds[0] });
+    expect(tribunal.status).toBe(200);
+    const panel = (await tribunal.json()) as { recorded: boolean; traces: { role: string }[] };
+    expect(panel.recorded).toBe(false);
+    expect(panel.traces.map((trace) => trace.role)).toEqual(["evidence", "skeptic", "source", "adjudicator"]);
+
+    // With room on the ledger the same launch is recorded, and the response says so.
+    store.raiseBudget(investigation.id, 200);
+    const again = await postJson(app, `/api/investigations/${investigation.id}/burrow`, launch);
+    expect(((await again.json()) as { recorded: boolean }).recorded).toBe(true);
+    expect(store.readInvestigation(investigation.id)!.agentCampaigns).toHaveLength(1);
+  });
+
   test("a paused campaign makes no model calls until resumed, and both interventions are on the ledger", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "rh-campaigns-"));
     const store = openStore({ dbPath: path.join(dir, "ledger.sqlite"), blobDir: path.join(dir, "blobs") });

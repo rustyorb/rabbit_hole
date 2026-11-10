@@ -2,7 +2,8 @@ export type EpistemicStatus =
   | "hypothetical"
   | "source_documented"
   | "independently_corroborated"
-  | "contested";
+  | "contested"
+  | "contradicted";
 
 export type Epistemic = {
   status: EpistemicStatus;

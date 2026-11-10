@@ -49,20 +49,25 @@ export function numericConflict(a: string, b: string): boolean {
 
 export function classifyClaim(
   claim: ClaimRef,
-  corpus: { claims: ClaimRef[]; contradictions: ContradictionRef[] },
+  corpus: {
+    claims: ClaimRef[];
+    contradictions: ContradictionRef[];
+    /** Artifact id -> source group (see `sourceGroups`). Artifacts in one group are one source; absent, every artifact stands alone. */
+    sourceOf?: ReadonlyMap<string, string> | undefined;
+  },
 ): EpistemicAssessment {
   const recorded = contradictionsOf(claim.id, corpus.contradictions);
   const derived = corpus.claims
     .filter((other) => other.id !== claim.id && other.artifactId && !recorded.includes(other.id) && numericConflict(claim.text, other.text))
     .map((other) => other.id);
   const contradictingClaimIds = [...recorded, ...derived];
-  const supportArtifactIds = supportOf(claim, corpus.claims);
+  const supportArtifactIds = supportOf(claim, corpus.claims, corpus.sourceOf);
 
   if (contradictingClaimIds.length > 0) {
     const beaten = contradictingClaimIds.some((id) => {
       const other = corpus.claims.find((item) => item.id === id);
       if (!other) return false;
-      return supportOf(other, corpus.claims).length > supportArtifactIds.length;
+      return supportOf(other, corpus.claims, corpus.sourceOf).length > supportArtifactIds.length;
     });
     if (beaten) {
       return {
@@ -129,14 +134,22 @@ function contradictionsOf(claimId: string, contradictions: ContradictionRef[]): 
   return [...ids];
 }
 
-function supportOf(claim: ClaimRef, claims: ClaimRef[]): string[] {
+/** One artifact per independent source that states the proposition; the claim's own artifact stands for its source. */
+function supportOf(claim: ClaimRef, claims: ClaimRef[], sourceOf?: ReadonlyMap<string, string>): string[] {
   const norm = normalizeProposition(claim.text);
-  const artifacts = new Set<string>();
-  if (claim.artifactId) artifacts.add(claim.artifactId);
+  const artifacts: string[] = [];
+  const sources = new Set<string>();
+  const add = (artifactId: string) => {
+    const source = sourceOf?.get(artifactId) ?? artifactId;
+    if (sources.has(source)) return;
+    sources.add(source);
+    artifacts.push(artifactId);
+  };
+  if (claim.artifactId) add(claim.artifactId);
   for (const other of claims) {
     if (!other.artifactId) continue;
     if (normalizeProposition(other.text) !== norm) continue;
-    artifacts.add(other.artifactId);
+    add(other.artifactId);
   }
-  return [...artifacts];
+  return artifacts;
 }

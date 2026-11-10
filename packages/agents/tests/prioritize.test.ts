@@ -65,7 +65,13 @@ describe("information gain", () => {
     ]);
     expect(allocateTurns(10, [0.8, 0.2])).toEqual([8, 2]);
     expect(allocateTurns(10, [0, 0])).toEqual([5, 5]);
-    expect(allocateTurns(3, [0.9, 0.1])).toEqual([2, 2]);
+    // Shares never add up to more than the total. A total too small to give every branch the floor
+    // funds the highest-gain branches and leaves the rest at 0.
+    expect(allocateTurns(3, [0.9, 0.1])).toEqual([3, 0]);
+    expect(allocateTurns(8, [0.9, 0.1, 0.1])).toEqual([4, 2, 2]);
+    expect(allocateTurns(4, [0.1, 0.9, 0.5])).toEqual([0, 2, 2]);
+    expect(allocateTurns(1, [0.5, 0.5, 0.5])).toEqual([0, 0, 0]);
+    expect(allocateTurns(0, [0.5])).toEqual([0]);
   });
 
   test("a burrow runs the ranked branches, records the decision on the ledger, and pursues the best follow-up rather than the first", async () => {

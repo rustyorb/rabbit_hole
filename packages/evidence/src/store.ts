@@ -63,6 +63,9 @@ export type StoreOptions = {
 };
 
 export const DEFAULT_TOOL_CALL_LIMIT = 200;
+/** A scheduled revisit runs no more often than hourly and no less often than every 30 days. */
+export const MIN_FRONTIER_INTERVAL_HOURS = 1;
+export const MAX_FRONTIER_INTERVAL_HOURS = 720;
 
 export class EvidenceStore {
   private constructor(
@@ -205,8 +208,10 @@ export class EvidenceStore {
             investigationId: input.investigationId,
             kind: "ingest.duplicate",
             status: "skipped",
-            summary: `Duplicate of ${sha256.slice(0, 12)}. Extraction skipped.`,
-            artifactId: existing,
+            summary: existing.tombstoned
+              ? `Duplicate of ${sha256.slice(0, 12)}, which is tombstoned. Nothing was added; restore the artifact to bring it back.`
+              : `Duplicate of ${sha256.slice(0, 12)}. Extraction skipped.`,
+            artifactId: existing.id,
           },
           validFrom: null,
           validTo: null,
@@ -215,7 +220,7 @@ export class EvidenceStore {
           supersedes: null,
         });
       });
-      return { artifactId: existing, duplicate: true, claimIds: [], entityIds: [], operationId };
+      return { artifactId: existing.id, duplicate: true, tombstoned: existing.tombstoned, claimIds: [], entityIds: [], operationId };
     }
 
     const artifactId = this.id();
@@ -354,7 +359,7 @@ export class EvidenceStore {
       }
     });
 
-    return { artifactId, duplicate: false, claimIds, entityIds, operationId };
+    return { artifactId, duplicate: false, tombstoned: false, claimIds, entityIds, operationId };
   }
 
   recordContradiction(
@@ -845,6 +850,9 @@ export class EvidenceStore {
   scheduleFrontier(input: { investigationId: string; intervalHours?: number }): { scheduleId: string; nextDueAt: string } {
     this.requireInvestigation(input.investigationId);
     const intervalHours = input.intervalHours ?? 24;
+    if (!Number.isFinite(intervalHours) || intervalHours < MIN_FRONTIER_INTERVAL_HOURS || intervalHours > MAX_FRONTIER_INTERVAL_HOURS) {
+      throw new StoreError("bad_request", `The revisit interval must be between ${MIN_FRONTIER_INTERVAL_HOURS} and ${MAX_FRONTIER_INTERVAL_HOURS} hours; got ${intervalHours}.`);
+    }
     const scheduleId = this.id();
     const operationId = this.id();
     const recordedAt = this.now();
@@ -980,12 +988,18 @@ export class EvidenceStore {
     });
   }
 
-  private assertBudget(investigationId: string): void {
+  /** Ledger operations spent and the cap, so a multi-step write can be refused before it starts. */
+  budget(investigationId: string): { used: number; limit: number } {
     const investigation = this.listInvestigations().find((item) => item.id === investigationId);
     const limit = investigation?.toolCallLimit ?? DEFAULT_TOOL_CALL_LIMIT;
     const used = this.load().filter(
       (event) => event.type === "operation.recorded" && event.payload["investigationId"] === investigationId,
     ).length;
+    return { used, limit };
+  }
+
+  private assertBudget(investigationId: string): void {
+    const { used, limit } = this.budget(investigationId);
     if (used >= limit) {
       throw new StoreError("bad_request", `Tool-call budget is exhausted (${used}/${limit} operations). Raise the budget to continue.`);
     }
@@ -996,9 +1010,18 @@ export class EvidenceStore {
     if (!exists) throw new StoreError("not_found", "Investigation not found.");
   }
 
-  private findArtifact(investigationId: string, sha256: string): string | null {
+  /** The artifact already holding these bytes, including one that is tombstoned: a re-drop must not file a second copy. */
+  private findArtifact(investigationId: string, sha256: string): { id: string; tombstoned: boolean } | null {
     const dossier = this.readInvestigation(investigationId);
-    return dossier?.artifacts.find((artifact) => artifact.sha256 === sha256)?.id ?? null;
+    const visible = dossier?.artifacts.find((artifact) => artifact.sha256 === sha256);
+    if (visible) return { id: visible.id, tombstoned: false };
+    const preserved = this.load().find(
+      (event) =>
+        event.type === "artifact.preserved" &&
+        event.payload["investigationId"] === investigationId &&
+        event.payload["sha256"] === sha256,
+    );
+    return preserved ? { id: preserved.streamId, tombstoned: true } : null;
   }
 
   private load(asOf?: AsOf): StoredEvent[] {
@@ -1065,7 +1088,8 @@ function toEvent(row: EventRow): StoredEvent {
 }
 
 function belongsToInvestigation(event: StoredEvent, investigationId: string): boolean {
-  if (event.type === "investigation.opened" || event.type === "investigation.retitled") {
+  // These carry the investigation as their stream, not in the payload.
+  if (event.type === "investigation.opened" || event.type === "investigation.retitled" || event.type === "investigation.budget_raised") {
     return event.streamId === investigationId;
   }
   return event.payload["investigationId"] === investigationId;

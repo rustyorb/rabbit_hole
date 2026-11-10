@@ -90,6 +90,23 @@ describe("readZip", () => {
     await expect(readZip(Buffer.from("not a zip at all, just text"))).rejects.toThrow(/Not a ZIP/);
   });
 
+  test("limits are enforced on what an entry unpacks to, not on the size the archive declares", async () => {
+    const zip = buildZip([{ path: "bomb.txt", data: "a".repeat(4 * 1024 * 1024) }, { path: "small.txt", data: "ok" }]);
+    // Rewrite the first central-directory record so the archive claims the entry is 100 bytes.
+    zip.writeUInt32LE(100, zip.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])) + 24);
+    const result = await readZip(zip);
+    expect(result.entries.map((entry) => entry.path)).toEqual(["small.txt"]);
+    expect(result.skipped).toEqual([{ path: "bomb.txt", reason: "unpacks to more than the 2048 KB per-file limit (the archive declared 100 bytes)" }]);
+  });
+
+  test("an archive stops unpacking at its total limit and names the files it left", async () => {
+    const zip = buildZip(["a", "b", "c"].map((name) => ({ path: `${name}.txt`, data: name.repeat(1000) })));
+    const result = await readZip(zip, { maxTotalBytes: 2500 });
+    expect(result.entries.map((entry) => entry.path)).toEqual(["a.txt", "b.txt"]);
+    expect(result.skipped.map((item) => item.path)).toEqual(["c.txt"]);
+    expect(result.skipped[0]!.reason).toMatch(/archive limit of \d+ MB of unpacked data reached/);
+  });
+
   test("archive paths cannot escape their root", () => {
     expect(normalizeArchivePath("../../etc/passwd")).toBe("etc/passwd");
     expect(normalizeArchivePath(".\\src\\..\\a.ts")).toBe("src/a.ts");

@@ -1,4 +1,4 @@
-import type { EvidenceStore, Opportunity } from "@rabbit-hole/evidence";
+import { policyAllowsHost, type EvidenceStore, type Opportunity } from "@rabbit-hole/evidence";
 import type { ModelSource } from "./router.js";
 import { investigate } from "./burrow.js";
 import type { AgentTrace } from "./run.js";
@@ -135,6 +135,15 @@ export async function revisitOpenQuestions(input: {
     (item) => item.automatic && item.kind !== "change_check" && item.kind !== "missing_source",
   );
 
+  // A burrow this pass launches works under the pass's contract: its agents may not fetch what the
+  // Frontier itself is not authorized to fetch unasked.
+  const burrowTools: ToolOptions = {
+    ...input.toolOptions,
+    fetchRefusal: (url) => {
+      if (!policy.autoFetch) return "the investigation's policy does not authorize fetching without approval";
+      return policyAllowsHost(policy, url) ? null : "the host is not in the policy's authorized list";
+    },
+  };
   const budgetTurns = Math.min(input.maxTurns ?? policy.maxTurnsPerPass, policy.maxTurnsPerPass);
   let spentTurns = 0;
   const seen = new Set<string>();
@@ -155,20 +164,27 @@ export async function revisitOpenQuestions(input: {
       run.skipped.push({ subjectId: item.subjectId, reason: "pass terminated" });
       continue;
     }
+    let burrow;
+    try {
+      burrow = await investigate({
+        store: input.store,
+        model: input.model,
+        investigationId: input.investigationId,
+        subjectId: item.subjectId,
+        objective: item.objective,
+        depth: 1,
+        maxTurns: budgetTurns - spentTurns,
+        maxToolCalls: input.maxToolCalls ?? 8,
+        toolOptions: burrowTools,
+        signal: input.signal,
+        gate: input.gate,
+      });
+    } catch (error) {
+      // One burrow that cannot run must not cost the pass its fetches, its other burrows and its briefing.
+      run.skipped.push({ subjectId: item.subjectId, reason: `burrow failed: ${error instanceof Error ? error.message : "unknown error"}` });
+      continue;
+    }
     run.targets.push(item.subjectId);
-    const burrow = await investigate({
-      store: input.store,
-      model: input.model,
-      investigationId: input.investigationId,
-      subjectId: item.subjectId,
-      objective: item.objective,
-      depth: 1,
-      maxTurns: Math.max(3, budgetTurns - spentTurns),
-      maxToolCalls: input.maxToolCalls ?? 8,
-      toolOptions: input.toolOptions,
-      signal: input.signal,
-    gate: input.gate,
-    });
     run.traces.push(...burrow.traces);
     spentTurns += burrow.traces.reduce((sum, trace) => sum + trace.turns, 0);
     const findings = burrow.traces.flatMap((trace) => trace.findings);

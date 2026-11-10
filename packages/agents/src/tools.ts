@@ -4,6 +4,12 @@ import type { ToolAction } from "./contract.js";
 
 export type ToolOptions = {
   allowPrivateFetch?: boolean;
+  /**
+   * Set for agents the Frontier launched: why the investigation's policy does not authorize
+   * fetching this URL unasked, or null when it does. Absent (a person launched the run), the
+   * fetch_url tool is not gated by the policy.
+   */
+  fetchRefusal?: (url: string) => string | null;
 };
 
 export async function executeTool(
@@ -68,6 +74,8 @@ export async function executeTool(
     case "fetch_url": {
       const url = stringInput(action.input, "url");
       if (!url) return "No URL was fetched. The tool input had no url.";
+      const refusal = options?.fetchRefusal?.(url);
+      if (refusal) return `URL fetch refused: ${refusal}. Nothing was fetched.`;
       const preserved = await preserveUrl(store, investigationId, url, author, options);
       if ("error" in preserved) return `URL fetch refused or failed: ${preserved.error}`;
       return [

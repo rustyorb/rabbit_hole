@@ -168,12 +168,11 @@ describe("agent workforce", () => {
     expect(byRole["adjudicator"]?.status).toBe("completed");
   });
 
-  test("an agent that spent its lane on tools gets one forced finish turn", async () => {
+  test("an agent that is spending its lane on tools has its last turn forced into a finish, inside the budget", async () => {
     const { store, investigationId, claimId, text } = seed();
     const tool = JSON.stringify({ action: "tool", tool: "search", input: { query: "Kite-4" } });
     const model = scriptedModel([
       JSON.stringify({ action: "finish", tasks: [{ role: "investigator", objective: "Read." }], findings: [], uncertainty: "", nextActions: [] }),
-      tool,
       tool,
       JSON.stringify({ action: "finish", tasks: [], findings: [{ text, kind: "retrieved", subjectId: claimId }], uncertainty: "", nextActions: [] }),
     ]);
@@ -182,6 +181,44 @@ describe("agent workforce", () => {
     expect(investigator?.status).toBe("completed");
     expect(investigator?.findings[0]?.kind).toBe("retrieved");
     expect(investigator?.uncertainty).toContain("forced final turn");
+    // Planner, one tool turn, the forced finish: three model calls for maxTurns 3, and the last one was told not to call a tool.
+    expect(model.calls).toHaveLength(3);
+    expect(model.calls[2]!.messages[model.calls[2]!.messages.length - 1]!.content).toContain("Do not call a tool");
+  });
+
+  test("a burrow stays inside maxTurns and maxToolCalls however many branches the planner asks for", async () => {
+    const { store, investigationId, claimId } = seed();
+    let calls = 0;
+    // Three tasks, and investigators that would search forever if they were let.
+    const model = {
+      id: "greedy",
+      async complete(input: { system: string; messages: { content: string }[] }) {
+        calls += 1;
+        if (/planner agent/.test(input.system)) {
+          return JSON.stringify({
+            action: "finish",
+            tasks: [
+              { role: "investigator", objective: "Search the ledger for customs paperwork on the Kite-4 relay shipment to Harbor Station." },
+              { role: "investigator", objective: "Read the Northline Instruments memo for serial numbers of the Kite-4 relay." },
+              { role: "investigator", objective: "List what Harbor Station recorded about insurance for the Kite-4 relay." },
+            ],
+            findings: [],
+            uncertainty: "",
+            nextActions: [],
+          });
+        }
+        if (/Do not call a tool/.test(input.messages[input.messages.length - 1]!.content)) return JSON.stringify({ action: "finish", findings: [], uncertainty: "Out of turns.", nextActions: [] });
+        return JSON.stringify({ action: "tool", tool: "search", input: { query: "Kite-4" } });
+      },
+    };
+    const result = await investigate({ store, model, investigationId, subjectId: claimId, depth: 2, maxTurns: 4, maxToolCalls: 2 });
+    expect(calls).toBeLessThanOrEqual(4);
+    expect(result.traces.reduce((sum, trace) => sum + trace.turns, 0)).toBe(calls);
+    expect(result.traces.reduce((sum, trace) => sum + trace.toolCalls, 0)).toBeLessThanOrEqual(2);
+    expect(store.readInvestigation(investigationId)!.operations.filter((op) => op.kind === "agent.tool")).toHaveLength(2);
+    // One branch could be funded; the others are on the record as skipped, with the reason.
+    expect(result.branches.map((branch) => branch.status).sort()).toEqual(["completed", "skipped", "skipped"]);
+    expect(result.branches.filter((branch) => branch.status === "skipped").map((branch) => branch.skipReason)).toEqual(["not enough turns left for this branch", "not enough turns left for this branch"]);
   });
 
   test("two branches that name the same entity converge, and the convergence is a recorded finding", async () => {

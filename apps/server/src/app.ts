@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Hono } from "hono";
-import { cors } from "hono/cors";
+import { bodyLimit } from "hono/body-limit";
 import {
   conveneTribunal,
   investigate,
@@ -14,8 +14,20 @@ import {
   type GoldenReport,
   type ToolOptions,
 } from "@rabbit-hole/agents";
-import { StoreError, diffDossiers, intakeReport, type AsOf, type Dossier, type EvidenceStore, type IntakeReport } from "@rabbit-hole/evidence";
 import {
+  MAX_FRONTIER_INTERVAL_HOURS,
+  MIN_FRONTIER_INTERVAL_HOURS,
+  StoreError,
+  diffDossiers,
+  intakeReport,
+  type AsOf,
+  type Dossier,
+  type EvidenceStore,
+  type IngestResult,
+  type IntakeReport,
+} from "@rabbit-hole/evidence";
+import {
+  FetchUrlError,
   extractCode,
   extractPdfText,
   extractStructured,
@@ -29,6 +41,7 @@ import {
   isZipFile,
   looksStructured,
   normalizeArchivePath,
+  planAsFiled,
   planRepository,
   readZip,
   repositoryManifest,
@@ -48,11 +61,43 @@ type ActiveCampaign = {
   pausedAt: string | null;
 };
 
-export function createApp(store: EvidenceStore, options?: { model?: ModelSource | null; openScratchStore?: () => EvidenceStore; toolOptions?: ToolOptions }): Hono {
+/** Names this ledger answers to. Anything else in Host is another site's name pointed at this machine. */
+const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
+/** Room for a scanned PDF or a repository archive; the whole body is held in memory while it is read. */
+const MAX_BODY_BYTES = 64 * 1024 * 1024;
+
+export function createApp(
+  store: EvidenceStore,
+  options?: { model?: ModelSource | null; openScratchStore?: () => EvidenceStore; toolOptions?: ToolOptions; maxBodyBytes?: number },
+): Hono {
   const model = options?.model ?? null;
   const toolOptions = options?.toolOptions;
+  const maxBodyBytes = options?.maxBodyBytes ?? MAX_BODY_BYTES;
   const app = new Hono();
-  app.use("/api/*", cors());
+
+  // The ledger is a local service with no accounts, so who may talk to it is decided here: only a
+  // request addressed to this machine by a local name, and, when a browser says which page sent
+  // it, only a page served from that same host. No CORS grant is sent; the workbench reaches the
+  // API through its own origin (the Vite proxy forwards the page's Host unchanged).
+  app.use("/api/*", async (c, next) => {
+    const host = (c.req.header("host") ?? new URL(c.req.url).host).toLowerCase();
+    if (!LOCAL_HOSTNAMES.has(hostnameOf(host))) {
+      return c.json({ error: "forbidden", message: "This ledger only answers requests addressed to localhost." }, 403);
+    }
+    const origin = c.req.header("origin");
+    if (origin !== undefined && originHost(origin) !== host) {
+      return c.json({ error: "forbidden", message: "Requests from another origin are refused." }, 403);
+    }
+    return next();
+  });
+  app.use(
+    "/api/*",
+    bodyLimit({
+      maxSize: maxBodyBytes,
+      onError: (c) =>
+        c.json({ error: "too_large", message: `The upload is larger than the ${megabytes(maxBodyBytes)} this ledger accepts in one request.` }, 413),
+    }),
+  );
 
   // In-flight agent campaigns. The ledger holds the durable record; this map only exists so a
   // person can terminate a run that is still spending budget.
@@ -326,7 +371,7 @@ export function createApp(store: EvidenceStore, options?: { model?: ModelSource 
         signal: campaign.controller.signal,
         gate: gateFor(campaign),
       });
-      store.recordAgentCampaign({
+      const recorded = recordCampaign(store, {
         investigationId: c.req.param("id"),
         kind: "burrow",
         subjectId,
@@ -338,6 +383,7 @@ export function createApp(store: EvidenceStore, options?: { model?: ModelSource 
       return c.json({
         campaignId: campaign.id,
         terminated: campaign.controller.signal.aborted,
+        recorded,
         traces: result.traces,
         convergences: result.convergences,
         branches: result.branches,
@@ -370,7 +416,7 @@ export function createApp(store: EvidenceStore, options?: { model?: ModelSource 
         signal: campaign.controller.signal,
         gate: gateFor(campaign),
       });
-      store.recordAgentCampaign({
+      const recorded = recordCampaign(store, {
         investigationId: c.req.param("id"),
         kind: "tribunal",
         subjectId: claimId,
@@ -379,6 +425,7 @@ export function createApp(store: EvidenceStore, options?: { model?: ModelSource 
       return c.json({
         campaignId: campaign.id,
         terminated: campaign.controller.signal.aborted,
+        recorded,
         traces: result.traces,
         recordedContradictions: result.recordedContradictions,
         dossier: store.readInvestigation(c.req.param("id")),
@@ -456,19 +503,49 @@ export function createApp(store: EvidenceStore, options?: { model?: ModelSource 
         ? body["urls"].filter((item): item is string => typeof item === "string" && item.trim().length > 0)
         : [];
       if (urlList.length > 0) {
+        // A batch keeps what it could preserve: one bad URL is reported beside the others, not instead of them.
         const validFrom = typeof body["validFrom"] === "string" && body["validFrom"] ? body["validFrom"] : null;
-        const results = [];
-        let dossier = store.readInvestigation(investigationId);
-        for (const entry of urlList.slice(0, 12)) {
-          const result = await ingestFromUrl(store, investigationId, entry.trim(), validFrom, toolOptions?.allowPrivateFetch ?? false);
-          results.push(result);
-          dossier = citeMentionedTitles(store, investigationId, result.artifactId, result.text) ?? dossier;
+        const results: UrlDropResult[] = [];
+        for (const [index, entry] of urlList.entries()) {
+          const target = entry.trim();
+          if (index >= MAX_URLS_PER_BATCH) {
+            results.push({ url: target, ok: false, error: "bad_request", message: `Not fetched: a batch takes at most ${MAX_URLS_PER_BATCH} URLs.` });
+            continue;
+          }
+          try {
+            const result = await ingestFromUrl(store, investigationId, target, validFrom, toolOptions?.allowPrivateFetch ?? false);
+            citeMentionedTitles(store, investigationId, result.artifactId, result.text);
+            results.push({ url: target, ok: true, artifactId: result.artifactId, duplicate: result.duplicate, claims: result.claimIds.length });
+          } catch (error) {
+            const failure = dropFailure(error);
+            if (!failure || failure.status === 404) throw error;
+            results.push({ url: target, ok: false, error: failure.error, message: failure.message });
+          }
+        }
+        const dossier = store.readInvestigation(investigationId);
+        const failures = results.filter((item): item is Extract<UrlDropResult, { ok: false }> => !item.ok);
+        if (failures.length === results.length) {
+          const fetchFailed = failures.some((item) => item.error === "fetch_failed");
+          return c.json(
+            { error: fetchFailed ? "fetch_failed" : "bad_request", message: `None of the ${results.length} URLs could be preserved. ${failures[0]?.message ?? ""}`.trim(), results, dossier },
+            fetchFailed ? 502 : 400,
+          );
         }
         return c.json({ results, dossier }, 201);
       }
       if (url) {
         const validFrom = typeof body["validFrom"] === "string" && body["validFrom"] ? body["validFrom"] : null;
-        const result = await ingestFromUrl(store, investigationId, url, validFrom, toolOptions?.allowPrivateFetch ?? false);
+        let result;
+        try {
+          result = await ingestFromUrl(store, investigationId, url, validFrom, toolOptions?.allowPrivateFetch ?? false);
+        } catch (error) {
+          // A refused URL is the caller's mistake; a fetch that failed is the far side's. Both say why.
+          if (error instanceof FetchUrlError) {
+            const failure = dropFailure(error)!;
+            return c.json({ error: failure.error, message: failure.message }, failure.status);
+          }
+          throw error;
+        }
         const dossier = citeMentionedTitles(store, investigationId, result.artifactId, result.text);
         return c.json({ result, dossier, intake: dossier ? intakeReport(dossier, result.artifactId, result.duplicate) : null }, 201);
       }
@@ -530,9 +607,32 @@ export function createApp(store: EvidenceStore, options?: { model?: ModelSource 
     if (fileList.length > 0) {
       const rawPaths = form["paths"];
       const paths = Array.isArray(rawPaths) ? rawPaths.map(String) : typeof rawPaths === "string" ? [rawPaths] : [];
-      const entries = await Promise.all(
-        fileList.map(async (item, index) => ({ path: normalizeArchivePath(paths[index] || item.name), bytes: Buffer.from(await item.arrayBuffer()) })),
-      );
+      const named = fileList.map((item, index) => ({ item, path: normalizeArchivePath(paths[index] || item.name) }));
+
+      // Loose files picked or dropped together are not a directory. Each goes through the same
+      // extractor a single upload does, so a PDF, an image or an Office file is preserved with its
+      // bytes instead of being planned as part of a repository and skipped as binary.
+      if (named.every((entry) => !entry.path.includes("/"))) {
+        const files: LooseDropResult["files"] = [];
+        const skipped: LooseDropResult["skipped"] = [];
+        for (const { item } of named) {
+          try {
+            const upload = await ingestUpload(store, investigationId, item, "", validFromField);
+            if ("manifest" in upload) {
+              files.push({ name: item.name, artifactId: upload.manifest.artifactId, duplicate: false, claims: upload.filed.reduce((sum, child) => sum + child.claims, upload.manifest.claims) });
+            } else {
+              files.push({ name: item.name, artifactId: upload.result.artifactId, duplicate: upload.result.duplicate, claims: upload.result.claimIds.length });
+            }
+          } catch (error) {
+            if (!(error instanceof StoreError) || error.code === "not_found") throw error;
+            skipped.push({ name: item.name, reason: error.message });
+          }
+        }
+        const loose: LooseDropResult = { files, skipped, dossier: store.readInvestigation(investigationId) };
+        return c.json(loose, 201);
+      }
+
+      const entries = await Promise.all(named.map(async ({ item, path }) => ({ path, bytes: Buffer.from(await item.arrayBuffer()) })));
       const name = entries[0]!.path.split("/")[0] || "directory";
       const result = ingestRepository(store, investigationId, entries, { kind: "directory", name, title: titleField || name, validFrom: validFromField, unreadable: [] });
       return c.json(result, 201);
@@ -540,56 +640,7 @@ export function createApp(store: EvidenceStore, options?: { model?: ModelSource 
 
     const file = form["file"];
     if (!(file instanceof File)) return c.json({ error: "bad_request", message: "File is missing." }, 400);
-    const bytes = Buffer.from(await file.arrayBuffer());
-
-    if (isZipFile(file.name, file.type, bytes)) {
-      let archive;
-      try {
-        archive = await readZip(bytes);
-      } catch (error) {
-        return c.json({ error: "bad_request", message: error instanceof Error ? error.message : "Archive could not be read." }, 400);
-      }
-      const result = ingestRepository(store, investigationId, archive.entries, {
-        kind: "archive",
-        name: file.name,
-        title: titleField || file.name.replace(/\.zip$/i, ""),
-        validFrom: validFromField,
-        unreadable: archive.skipped,
-        originalBytes: bytes,
-      });
-      return c.json(result, 201);
-    }
-    let text: string | null = looksTextual(file) ? bytes.toString("utf8") : null;
-    if (!text && (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"))) {
-      try {
-        text = await extractPdfText(bytes);
-      } catch {
-        text = null;
-      }
-    }
-    const validFrom = validFromField;
-    let shaped = text ? shapeText(text, file.name, file.type || "text/plain") : null;
-    if (!shaped && isImageFile(file.name, file.type)) {
-      const meta = imageMetadata(bytes);
-      const record = imageRecordText(file.name, meta, bytes.length);
-      shaped = {
-        text: record,
-        mediaType: meta ? `image/${meta.format}` : file.type || "application/octet-stream",
-        extraction: { claims: [], entities: [], mentions: [] },
-      };
-    }
-    const result = store.ingestDocument({
-      investigationId,
-      title: titleField || file.name || "Uploaded fragment",
-      mediaType: shaped?.mediaType ?? (file.type || "application/octet-stream"),
-      filename: file.name || null,
-      bytes,
-      text: shaped?.text ?? null,
-      validFrom,
-      extraction: shaped?.extraction ?? { claims: [], entities: [], mentions: [] },
-    });
-    const dossier = citeMentionedTitles(store, investigationId, result.artifactId, shaped?.text ?? null);
-    return c.json({ result, dossier, intake: dossier ? intakeReport(dossier, result.artifactId, result.duplicate) : null }, 201);
+    return c.json(await ingestUpload(store, investigationId, file, titleField, validFromField), 201);
   });
 
   app.get("/api/investigations/:id/artifacts/:artifactId/intake", (c) => {
@@ -605,9 +656,17 @@ export function createApp(store: EvidenceStore, options?: { model?: ModelSource 
     if (!artifact) return c.json({ error: "not_found", message: "Artifact not found." }, 404);
     const blob = store.readBlob(artifact.sha256);
     if (!blob) return c.json({ error: "not_found", message: "Blob is missing." }, 404);
-    return c.body(new Uint8Array(blob), 200, {
-      "content-type": artifact.mediaType || "application/octet-stream",
-    });
+    // Preserved bytes came from somewhere else and are served from the ledger's own origin, so they
+    // are never sniffed into another type and never run as a document. Images stay inline for the
+    // Inspector's <img>; everything else is a download.
+    const mediaType = artifact.mediaType || "application/octet-stream";
+    const headers: Record<string, string> = {
+      "content-type": mediaType,
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "sandbox",
+    };
+    if (!mediaType.toLowerCase().startsWith("image/")) headers["content-disposition"] = attachmentDisposition(artifact.filename ?? artifact.title);
+    return c.body(new Uint8Array(blob), 200, headers);
   });
 
   return app;
@@ -615,6 +674,45 @@ export function createApp(store: EvidenceStore, options?: { model?: ModelSource 
 
 function modelHelp(): string {
   return `No model is configured. ${modelConfigHelp()}`;
+}
+
+/**
+ * Writes the campaign record. A run that finished must not be thrown away because the ledger cap
+ * was reached while it ran: the caller still returns the traces, and says the record was refused.
+ */
+function recordCampaign(store: EvidenceStore, input: Parameters<EvidenceStore["recordAgentCampaign"]>[0]): boolean {
+  try {
+    store.recordAgentCampaign(input);
+    return true;
+  } catch (error) {
+    if (!(error instanceof StoreError)) throw error;
+    return false;
+  }
+}
+
+/** "localhost:5173" -> "localhost"; "[::1]:8787" -> "[::1]". */
+function hostnameOf(host: string): string {
+  if (host.startsWith("[")) return host.slice(0, host.indexOf("]") + 1);
+  return host.split(":")[0] ?? "";
+}
+
+/** The host (name and port) of an Origin header, or "" when it is not a URL ("null", garbage). */
+function originHost(origin: string): string {
+  try {
+    return new URL(origin).host.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+function megabytes(bytes: number): string {
+  return bytes >= 1024 * 1024 ? `${Math.round(bytes / (1024 * 1024))} MB` : `${bytes} bytes`;
+}
+
+/** Stored bytes offered as a download: a plain ASCII name for old clients, the real one for the rest. */
+function attachmentDisposition(name: string): string {
+  const base = name.split(/[\\/]/).pop() || "artifact";
+  return `attachment; filename="${base.replace(/[^\x20-\x7e]|["\\]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(base)}`;
 }
 
 function numberBody(body: Record<string, unknown>, key: string): number | null {
@@ -649,8 +747,9 @@ export async function runFrontierPass(
     signal: options.signal,
     gate: options.gate,
   });
-  const subjects = result.targets.length > 0 ? result.targets : ["none"];
-  for (const subjectId of subjects) {
+  // A pass that acted on nothing records no campaign: there is no subject to cool down, and an
+  // idle schedule should not spend the investigation's ledger budget.
+  for (const subjectId of result.targets) {
     try {
       store.recordAgentCampaign({
         investigationId,
@@ -686,9 +785,12 @@ export async function runDueFrontiers(
       // A failed pass must not stop the others; the next tick retries after the interval.
     }
     try {
-      store.scheduleFrontier({ investigationId: investigation.id, intervalHours: schedule.intervalHours });
+      // An interval recorded before the range was enforced is pulled into it, so the schedule
+      // re-arms instead of staying due on every tick.
+      const intervalHours = Math.min(MAX_FRONTIER_INTERVAL_HOURS, Math.max(MIN_FRONTIER_INTERVAL_HOURS, schedule.intervalHours));
+      store.scheduleFrontier({ investigationId: investigation.id, intervalHours });
     } catch {
-      // Budget refused; the stale schedule will be retried next tick and skipped if still refused.
+      // The ledger refused; the stale schedule will be retried next tick and skipped if still refused.
     }
     ran.push(investigation.id);
   }
@@ -724,6 +826,33 @@ async function ingestFromUrl(
   return { ...result, text: page.text || null };
 }
 
+const MAX_URLS_PER_BATCH = 12;
+
+/** One URL of a batch drop: what was preserved, or why it was not. */
+export type UrlDropResult =
+  | { url: string; ok: true; artifactId: string; duplicate: boolean; claims: number }
+  | { url: string; ok: false; error: string; message: string };
+
+/** The status and message for a drop that could not be completed, or null for an error that is not the caller's to read. */
+function dropFailure(error: unknown): { status: 400 | 404 | 413 | 502; error: string; message: string } | null {
+  if (error instanceof FetchUrlError) {
+    return error.kind === "refused" ? { status: 400, error: "bad_request", message: error.message } : { status: 502, error: "fetch_failed", message: error.message };
+  }
+  if (error instanceof StoreError) {
+    return { status: error.code === "not_found" ? 404 : error.code === "too_large" ? 413 : 400, error: error.code, message: error.message };
+  }
+  return null;
+}
+
+export type SingleDropResult = { result: IngestResult; dossier: Dossier | null; intake: IntakeReport | null };
+
+/** Several loose files in one request: each filed on its own, with the ones the ledger refused named. */
+export type LooseDropResult = {
+  files: { name: string; artifactId: string; duplicate: boolean; claims: number }[];
+  skipped: { name: string; reason: string }[];
+  dossier: Dossier | null;
+};
+
 export type CompoundDropResult = {
   manifest: { artifactId: string; claims: number };
   filed: { path: string; artifactId: string; kind: string; claims: number; duplicate: boolean }[];
@@ -733,10 +862,70 @@ export type CompoundDropResult = {
 };
 
 /**
- * A repository or directory as one compound drop. The manifest artifact is filed first and
- * carries the plan (what was filed, what was skipped and why, manifest facts) as line-anchored
- * claims; each included file is filed through the same extractor the single-file path uses, then
- * cited from the manifest. Nothing in the tree is summarized by a model.
+ * One uploaded file. A ZIP becomes a compound drop; anything else is preserved as one artifact,
+ * with text where an extractor can read it (text formats, PDF) and a metadata record for images.
+ */
+async function ingestUpload(
+  store: EvidenceStore,
+  investigationId: string,
+  file: File,
+  title: string,
+  validFrom: string | null,
+): Promise<SingleDropResult | CompoundDropResult> {
+  const bytes = Buffer.from(await file.arrayBuffer());
+  if (isZipFile(file.name, file.type, bytes)) {
+    let archive;
+    try {
+      archive = await readZip(bytes);
+    } catch (error) {
+      throw new StoreError("bad_request", error instanceof Error ? error.message : "Archive could not be read.");
+    }
+    return ingestRepository(store, investigationId, archive.entries, {
+      kind: "archive",
+      name: file.name,
+      title: title || file.name.replace(/\.zip$/i, ""),
+      validFrom,
+      unreadable: archive.skipped,
+      originalBytes: bytes,
+    });
+  }
+  let text: string | null = looksTextual(file) ? bytes.toString("utf8") : null;
+  if (!text && (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"))) {
+    try {
+      text = await extractPdfText(bytes);
+    } catch {
+      text = null;
+    }
+  }
+  let shaped = text ? shapeText(text, file.name, file.type || "text/plain") : null;
+  if (!shaped && isImageFile(file.name, file.type)) {
+    const meta = imageMetadata(bytes);
+    const record = imageRecordText(file.name, meta, bytes.length);
+    shaped = {
+      text: record,
+      mediaType: meta ? `image/${meta.format}` : file.type || "application/octet-stream",
+      extraction: { claims: [], entities: [], mentions: [] },
+    };
+  }
+  const result = store.ingestDocument({
+    investigationId,
+    title: title || file.name || "Uploaded fragment",
+    mediaType: shaped?.mediaType ?? (file.type || "application/octet-stream"),
+    filename: file.name || null,
+    bytes,
+    text: shaped?.text ?? null,
+    validFrom,
+    extraction: shaped?.extraction ?? { claims: [], entities: [], mentions: [] },
+  });
+  const dossier = citeMentionedTitles(store, investigationId, result.artifactId, shaped?.text ?? null);
+  return { result, dossier, intake: dossier ? intakeReport(dossier, result.artifactId, result.duplicate) : null };
+}
+
+/**
+ * A repository or directory as one compound drop. Each included file is filed through the same
+ * extractor the single-file path uses; the manifest artifact is then written from what was
+ * actually filed (what was filed, what was skipped and why, manifest facts) as line-anchored
+ * claims, and cites every child. Nothing in the tree is summarized by a model.
  */
 function ingestRepository(
   store: EvidenceStore,
@@ -745,8 +934,42 @@ function ingestRepository(
   source: { kind: "archive" | "directory"; name: string; title: string; validFrom: string | null; unreadable: { path: string; reason: string }[]; originalBytes?: Buffer },
 ): CompoundDropResult {
   const plan = planRepository(entries);
-  const skipped = [...source.unreadable, ...plan.skipped];
-  const manifest = repositoryManifest(source.title, { ...plan, skipped }, { kind: source.kind, name: source.name, totalEntries: entries.length + source.unreadable.length });
+  // One operation for the manifest, then a filing and a citation for every file. The whole drop is
+  // refused before anything is written rather than stopped halfway with the ledger closed.
+  const needed = 1 + 2 * plan.included.length;
+  const { used, limit } = store.budget(investigationId);
+  if (used + needed > limit) {
+    throw new StoreError(
+      "bad_request",
+      `This drop needs ${needed} ledger operations (1 for the manifest and 2 for each of its ${plan.included.length} files), but ${Math.max(0, limit - used)} of ${limit} are left. Raise the budget to at least ${used + needed} or drop fewer files. Nothing was filed.`,
+    );
+  }
+  const filed: CompoundDropResult["filed"] = [];
+  const refused: { path: string; reason: string }[] = [];
+  for (const file of plan.included) {
+    const text = file.bytes.toString("utf8");
+    const shaped = shapeText(text, file.path, "text/plain");
+    try {
+      const child = store.ingestDocument({
+        investigationId,
+        title: file.path,
+        mediaType: shaped.mediaType,
+        filename: file.path,
+        bytes: file.bytes,
+        text: shaped.text,
+        validFrom: source.validFrom,
+        extraction: shaped.extraction,
+      });
+      filed.push({ path: file.path, artifactId: child.artifactId, kind: file.kind, claims: child.claimIds.length, duplicate: child.duplicate });
+    } catch (error) {
+      if (!(error instanceof StoreError) || error.code === "not_found") throw error;
+      refused.push({ path: file.path, reason: `not filed: ${error.message}` });
+    }
+  }
+  // The manifest is written last, from the outcome: a file the ledger refused is listed as skipped, not as filed.
+  const outcome = planAsFiled(plan, refused);
+  const skipped = [...source.unreadable, ...outcome.skipped];
+  const manifest = repositoryManifest(source.title, { ...outcome, skipped }, { kind: source.kind, name: source.name, totalEntries: entries.length + source.unreadable.length });
   const parent = store.ingestDocument({
     investigationId,
     title: source.title,
@@ -757,25 +980,11 @@ function ingestRepository(
     validFrom: source.validFrom,
     extraction: manifest.extraction,
   });
-  const filed: CompoundDropResult["filed"] = [];
-  for (const file of plan.included) {
-    const text = file.bytes.toString("utf8");
-    const shaped = shapeText(text, file.path, "text/plain");
-    const child = store.ingestDocument({
-      investigationId,
-      title: file.path,
-      mediaType: shaped.mediaType,
-      filename: file.path,
-      bytes: file.bytes,
-      text: shaped.text,
-      validFrom: source.validFrom,
-      extraction: shaped.extraction,
-    });
-    filed.push({ path: file.path, artifactId: child.artifactId, kind: file.kind, claims: child.claimIds.length, duplicate: child.duplicate });
+  for (const child of filed) {
     try {
       store.recordCitation(investigationId, parent.artifactId, child.artifactId);
     } catch {
-      // The ledger refused (cap). The child is still filed; the manifest line still names it.
+      // The ledger refused the link (a tombstoned duplicate). The child is filed; the manifest line names it.
     }
   }
   const dossier = store.readInvestigation(investigationId);
@@ -791,6 +1000,8 @@ function ingestRepository(
 function citeMentionedTitles(store: EvidenceStore, investigationId: string, artifactId: string, text: string | null) {
   const dossier = store.readInvestigation(investigationId);
   if (!dossier || !text) return dossier;
+  // A re-drop of a tombstoned artifact adds nothing to the dossier, so there is nothing to cite from.
+  if (!dossier.artifacts.some((artifact) => artifact.id === artifactId)) return dossier;
   for (const artifact of dossier.artifacts) {
     if (artifact.id === artifactId) continue;
     const title = artifact.title.trim();

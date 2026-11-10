@@ -80,7 +80,7 @@ export async function investigate(input: {
     turns: 0,
     toolCalls: 0,
     maxTurns: input.maxTurns ?? 8,
-    maxToolCalls: input.maxToolCalls ?? 6,
+    maxToolCalls: input.maxToolCalls ?? 8,
     signal: input.signal,
     gate: input.gate,
   };
@@ -127,16 +127,22 @@ export async function investigate(input: {
   ].join(" | ") || "No tasks to rank.");
 
   const branchTasks = prioritized.ranked;
+  // The caps are the campaign's, not each lane's: the branches share what the planner left of the
+  // turns and of the tool calls, so the whole burrow stays inside maxTurns and maxToolCalls.
   const remainingTurns = Math.max(0, budget.maxTurns - budget.turns);
   const turnShares = allocateTurns(remainingTurns, branchTasks.map((item) => item.score.gain));
-  const toolShares = allocateTurns(input.maxToolCalls ?? 8, branchTasks.map((item) => item.score.gain), 2);
+  const toolShares = allocateTurns(Math.max(0, budget.maxToolCalls - budget.toolCalls), branchTasks.map((item) => item.score.gain), 2);
   const branches: { objective: string; traces: AgentTrace[] }[] = [];
   await Promise.all(
     branchTasks.map(async (item, index) => {
       const task = item.task;
       const role = task.role === "adjudicator" || task.role === "planner" ? "investigator" : task.role;
-      if (budget.turns >= budget.maxTurns) {
+      if (remainingTurns === 0) {
         outcomes.push({ ...branchOutcome(task, role, [], "skipped"), gain: item.score, skipReason: "turn budget already spent by the planner" });
+        return;
+      }
+      if (turnShares[index] === 0) {
+        outcomes.push({ ...branchOutcome(task, role, [], "skipped"), gain: item.score, skipReason: "not enough turns left for this branch" });
         return;
       }
       const lane: BudgetMeter = { turns: 0, toolCalls: 0, maxTurns: turnShares[index]!, maxToolCalls: toolShares[index]!, signal: input.signal, gate: input.gate };

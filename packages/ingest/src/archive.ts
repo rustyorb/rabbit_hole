@@ -23,12 +23,14 @@ export function isZipFile(filename: string, mediaType: string, bytes?: Buffer): 
  */
 // zlib is loaded on first use so this module can sit in a bundle shared with the browser workbench,
 // which never reads archives itself.
-export async function readZip(bytes: Buffer, options?: { maxEntries?: number; maxEntryBytes?: number }): Promise<ArchiveReadResult> {
+export async function readZip(bytes: Buffer, options?: { maxEntries?: number; maxEntryBytes?: number; maxTotalBytes?: number }): Promise<ArchiveReadResult> {
   const { inflateRawSync } = await import("node:zlib");
   const maxEntries = options?.maxEntries ?? 400;
   const maxEntryBytes = options?.maxEntryBytes ?? 2 * 1024 * 1024;
+  const maxTotalBytes = options?.maxTotalBytes ?? 128 * 1024 * 1024;
   const entries: ArchiveEntry[] = [];
   const skipped: { path: string; reason: string }[] = [];
+  let totalBytes = 0;
 
   const eocd = findEndOfCentralDirectory(bytes);
   if (eocd < 0) throw new Error("Not a ZIP archive: the end-of-central-directory record is missing.");
@@ -69,12 +71,27 @@ export async function readZip(bytes: Buffer, options?: { maxEntries?: number; ma
     const localExtraLength = bytes.readUInt16LE(localOffset + 28);
     const dataStart = localOffset + 30 + localNameLength + localExtraLength;
     const compressed = bytes.subarray(dataStart, dataStart + compressedSize);
+    // The declared size above is the archive's own word. The limits are enforced on what comes out:
+    // inflation stops at the per-file limit, and the running total stops the archive as a whole.
+    const overLimit = `unpacks to more than the ${Math.round(maxEntryBytes / 1024)} KB per-file limit (the archive declared ${uncompressedSize} bytes)`;
+    let data: Buffer;
     try {
-      const data = method === 0 ? Buffer.from(compressed) : inflateRawSync(compressed);
-      entries.push({ path: normalizeArchivePath(path), bytes: data });
+      data = method === 0 ? Buffer.from(compressed) : inflateRawSync(compressed, { maxOutputLength: maxEntryBytes });
     } catch (error) {
-      skipped.push({ path, reason: `could not inflate: ${error instanceof Error ? error.message : String(error)}` });
+      const tooLarge = (error as { code?: unknown } | null)?.code === "ERR_BUFFER_TOO_LARGE";
+      skipped.push({ path, reason: tooLarge ? overLimit : `could not inflate: ${error instanceof Error ? error.message : String(error)}` });
+      continue;
     }
+    if (data.length > maxEntryBytes) {
+      skipped.push({ path, reason: overLimit });
+      continue;
+    }
+    if (totalBytes + data.length > maxTotalBytes) {
+      skipped.push({ path, reason: `archive limit of ${Math.round(maxTotalBytes / (1024 * 1024))} MB of unpacked data reached` });
+      continue;
+    }
+    totalBytes += data.length;
+    entries.push({ path: normalizeArchivePath(path), bytes: data });
   }
   return { entries, skipped };
 }

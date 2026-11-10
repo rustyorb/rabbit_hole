@@ -28,6 +28,8 @@ export type Convergence = { label: string; subjectId: string | null; branches: s
 export type BurrowResult = {
   campaignId: string;
   terminated: boolean;
+  /** False when the ledger cap was reached and the campaign record was refused; the traces are still returned. */
+  recorded: boolean;
   traces: AgentTrace[];
   convergences: Convergence[];
   branches: CampaignBranch[];
@@ -86,6 +88,24 @@ export type CompoundDropResult = {
   dossier: Dossier | null;
   intake: IntakeReport | null;
 };
+
+/** One drop, one artifact. `result.artifactId` is the artifact that holds the bytes, which for a duplicate is the one already held. */
+export type DropResult = {
+  result: { artifactId: string; duplicate: boolean; tombstoned: boolean; claimIds: string[]; entityIds: string[]; operationId: string };
+  dossier: Dossier;
+  intake: IntakeReport | null;
+};
+
+/** Several loose files in one request: each filed on its own, with any the ledger refused named. */
+export type LooseDropResult = {
+  files: { name: string; artifactId: string; duplicate: boolean; claims: number }[];
+  skipped: { name: string; reason: string }[];
+  dossier: Dossier | null;
+};
+
+export type UrlDropResult =
+  | { url: string; ok: true; artifactId: string; duplicate: boolean; claims: number }
+  | { url: string; ok: false; error: string; message: string };
 
 export type ActiveCampaign = {
   id: string;
@@ -251,57 +271,61 @@ export const api = {
     return response.json() as Promise<Dossier>;
   },
 
-  async dropUrls(id: string, urls: string[], validFrom: string | null): Promise<Dossier> {
+  /** Every URL is reported: preserved, or refused or failed with the reason. Rejects only when none could be preserved. */
+  async dropUrls(id: string, urls: string[], validFrom: string | null): Promise<{ results: UrlDropResult[]; dossier: Dossier }> {
     const response = await fetch(`/api/investigations/${id}/drop`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ urls, validFrom }),
     });
     if (!response.ok) return fail(response);
-    const body = (await response.json()) as { dossier: Dossier };
-    return body.dossier;
+    return (await response.json()) as { results: UrlDropResult[]; dossier: Dossier };
   },
 
-  async dropUrl(id: string, url: string, validFrom: string | null): Promise<Dossier> {
+  async dropUrl(id: string, url: string, validFrom: string | null): Promise<DropResult> {
     const response = await fetch(`/api/investigations/${id}/drop`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ url, validFrom }),
     });
     if (!response.ok) return fail(response);
-    const body = (await response.json()) as { dossier: Dossier };
-    return body.dossier;
+    return (await response.json()) as DropResult;
   },
 
-  async dropText(id: string, input: { title: string; text: string; validFrom: string | null }): Promise<Dossier> {
+  async dropText(id: string, input: { title: string; text: string; validFrom: string | null }): Promise<DropResult> {
     const response = await fetch(`/api/investigations/${id}/drop`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(input),
     });
     if (!response.ok) return fail(response);
-    const body = (await response.json()) as { dossier: Dossier };
-    return body.dossier;
+    return (await response.json()) as DropResult;
   },
 
-  async dropFile(id: string, file: File, validFrom: string | null): Promise<Dossier> {
+  /**
+   * One file. The server decides what it is from the bytes: a ZIP (which includes anything packed
+   * as one) comes back as a compound drop, a manifest artifact plus one artifact per readable file.
+   */
+  async dropFile(id: string, file: File, validFrom: string | null): Promise<DropResult | CompoundDropResult> {
     const form = new FormData();
     form.set("file", file);
     if (validFrom) form.set("validFrom", validFrom);
     const response = await fetch(`/api/investigations/${id}/drop`, { method: "POST", body: form });
     if (!response.ok) return fail(response);
-    const body = (await response.json()) as { dossier: Dossier };
-    return body.dossier;
+    return (await response.json()) as DropResult | CompoundDropResult;
   },
 
-  /** A ZIP archive: the server files a manifest artifact plus one artifact per readable file. */
-  async dropArchive(id: string, file: File, validFrom: string | null): Promise<CompoundDropResult> {
+  /** Several loose files picked together: each is preserved as its own artifact, whatever its kind. */
+  async dropFiles(id: string, files: File[], validFrom: string | null): Promise<LooseDropResult> {
     const form = new FormData();
-    form.set("file", file);
+    for (const file of files) {
+      form.append("files", file);
+      form.append("paths", file.name);
+    }
     if (validFrom) form.set("validFrom", validFrom);
     const response = await fetch(`/api/investigations/${id}/drop`, { method: "POST", body: form });
     if (!response.ok) return fail(response);
-    return (await response.json()) as CompoundDropResult;
+    return (await response.json()) as LooseDropResult;
   },
 
   /** A directory: every file with its relative path, filed as one compound drop. */
@@ -408,7 +432,7 @@ export const api = {
   async tribunal(
     id: string,
     claimId: string,
-  ): Promise<{ traces: AgentTrace[]; recordedContradictions: { claimId: string; otherClaimId: string }[]; dossier: Dossier }> {
+  ): Promise<{ recorded: boolean; traces: AgentTrace[]; recordedContradictions: { claimId: string; otherClaimId: string }[]; dossier: Dossier }> {
     const response = await fetch(`/api/investigations/${id}/tribunal`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -416,6 +440,7 @@ export const api = {
     });
     if (!response.ok) return fail(response);
     return response.json() as Promise<{
+      recorded: boolean;
       traces: AgentTrace[];
       recordedContradictions: { claimId: string; otherClaimId: string }[];
       dossier: Dossier;

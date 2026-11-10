@@ -150,6 +150,37 @@ describe("EvidenceStore", () => {
     expect(dossier?.claims.every((claim) => claim.epistemic.status === "independently_corroborated")).toBe(true);
   });
 
+  test("a newer snapshot, a citing artifact, or a second copy from the same URL does not corroborate its source", () => {
+    const sentence = "Northline Instruments withdrew the Kite-4 relay from sale in 1981.";
+    const statuses = (link: "supersedes" | "cites" | "sourceUrl" | "none") => {
+      const store = tempStore();
+      const investigation = store.openInvestigation(`Lineage ${link}`);
+      const file = (title: string, note: string) => {
+        const body = `${sentence} ${note}`;
+        return store.ingestDocument({
+          investigationId: investigation.id,
+          title,
+          mediaType: "text/plain",
+          filename: null,
+          bytes: Buffer.from(body),
+          text: body,
+          validFrom: null,
+          extraction: { claims: [{ text: sentence, start: 0, end: sentence.length }], entities: [], mentions: [] },
+          sourceUrl: link === "sourceUrl" ? "https://Example.org/notice/" : null,
+        });
+      };
+      const first = file("Notice", "Generated at 10:00.");
+      const second = file("Notice again", "Generated at 11:00.");
+      if (link === "supersedes") store.recordSupersession(investigation.id, second.artifactId, first.artifactId, "frontier");
+      if (link === "cites") store.recordCitation(investigation.id, second.artifactId, first.artifactId);
+      return store.readInvestigation(investigation.id)!.claims.map((claim) => claim.epistemic.status);
+    };
+    expect(statuses("none")).toEqual(["independently_corroborated", "independently_corroborated"]);
+    expect(statuses("supersedes")).toEqual(["source_documented", "source_documented"]);
+    expect(statuses("cites")).toEqual(["source_documented", "source_documented"]);
+    expect(statuses("sourceUrl")).toEqual(["source_documented", "source_documented"]);
+  });
+
   test("recording a contradiction marks both claims contested and does not duplicate", () => {
     const store = tempStore();
     const investigation = store.openInvestigation("Dispute");
