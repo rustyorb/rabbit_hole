@@ -30,6 +30,9 @@
 
 <p align="center"><img src="docs/readme/divider.svg" alt="" width="100%"></p>
 
+> [!IMPORTANT]
+> **The thesis.** An investigation falls apart the moment a claim comes loose from where it was found. So nothing here is ever a bare fact: every claim, name and date opens the exact passage it came from, and the original that passage sits in is never changed.
+
 ## Run it
 
 On Windows, with Python 3.11 or later already installed:
