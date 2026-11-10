@@ -611,6 +611,33 @@ class CoreTests(unittest.TestCase):
         application.store.credentials.path.write_text(json.dumps(older))
         self.assertEqual(self.base,Store(self.temp.name).credentials.address("openai"))
 
+    def test_model_context_draws_on_every_source(self):
+        self.store.save_settings({"provider":"none","context_chars":1000})
+        self.intake.ingest(self.i["id"],("Long source sentence number one goes on. "*200).encode(),"long.txt","text/plain")
+        self.intake.ingest(self.i["id"],b"A short second source that would have been left out before this change.","short.txt","text/plain")
+        context=self.runtime().context(self.i["id"])
+        by_title={a["title"]:a for a in context["artifacts"]}
+        self.assertEqual({"long.txt","short.txt"},set(by_title))
+        self.assertEqual(0,context["omitted_artifacts"])
+        self.assertFalse(by_title["short.txt"]["excerpt_truncated"])
+        self.assertTrue(by_title["long.txt"]["excerpt_truncated"])
+        self.assertLessEqual(sum(len(a["text"]) for a in context["artifacts"]),1000)
+
+    def test_a_blocked_run_looks_again_when_resumed(self):
+        engine=self.runtime()
+        op=engine.start(self.i["id"],"research","A question with nothing to go on yet")
+        self.assertEqual("blocked",self.wait_operation(op["id"])["status"])
+        self.source(f"The first lead is published at {self.base}/lead and it is worth reading in full.")
+        engine.control(op["id"],"resume")
+        self.assertIn(self.wait_operation(op["id"])["status"],{"complete","partial"})
+        self.assertGreaterEqual(len(self.store.list("artifact")),2)
+
+    def test_a_pasted_passage_is_text_whatever_its_title(self):
+        application=Application(self.temp.name,example=False);self.engine=application.engine
+        pasted=application.post("/api/ingest",{"investigation_id":self.i["id"],"name":"Quarterly report.pdf","mime":"text/plain","text":"A passage pasted under a title that ends like a document name, kept as text."})
+        self.assertEqual("Quarterly report.pdf.txt",pasted["filename"])
+        self.assertIn("pasted under a title",pasted["text"])
+
     def test_only_this_computers_own_names_are_served(self):
         application=Application(self.temp.name,example=False);self.engine=application.engine
         server=WorkbenchServer(0,make_handler(application),allowed_hosts=["Bench.Example"])

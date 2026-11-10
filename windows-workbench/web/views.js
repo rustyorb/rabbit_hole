@@ -109,6 +109,9 @@ export function inspector(record, records) {
   } else if(record.kind==='note') {
     content+=`<p class="note-content">${esc(record.body)}</p><small>${date(record.created_at)}</small>`;
   }
+  const attached=records.filter(r=>r.kind==='note'&&r.record_id===record.id);
+  if(attached.length)content+=`<h3>Notes on this</h3>${attached.map(n=>`<button class="source-link" data-select="${n.id}">${icon('note')}${esc(n.title)}${icon('arrow')}</button>`).join('')}`;
+  if(record.kind==='note'&&record.record_id){const about=records.find(r=>r.id===record.record_id);if(about)content+=`<h3>Written about</h3><button class="source-link" data-select="${about.id}">${icon('file')}${esc(short(label(about),60))}${icon('arrow')}</button>`;}
   content+=`<div class="inspector-bottom">${['artifact','entity','hypothesis'].includes(record.kind)?button('neighborhood','Expand neighborhood','graph'):''}${record.kind==='artifact'?button('reextract','Extract again','file'):''}${button('annotate','Add annotation','note')}</div>`;
   return content;
 }

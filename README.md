@@ -170,7 +170,7 @@ This repository holds two programs built toward the same idea. They share no cod
 | What it is | The interface shown on this page. Python standard library, SQLite, browser JavaScript. | An append-only event ledger with an agent workforce and a React workbench. |
 | Strongest at | The whole path a person walks: collect, follow, review, keep going. Provider settings, archives, installer. | Rigour underneath: a claim's status is computed from provenance by rule and can never be typed in; agents must show a tool observation for anything they call retrieved. |
 | Storage | Records with full revision history | Events only; everything else is derived on read |
-| Tests | 46 | 127 |
+| Tests | 49 | 127 |
 
 The long-range plan is [`rabbithole_project_overview.md`](rabbithole_project_overview.md). [`docs/OVERVIEW_PROGRESS.md`](docs/OVERVIEW_PROGRESS.md) scores the TypeScript edition against it: 71.4% of the way, against a bar of 85% before anything is called done.
 
@@ -226,7 +226,7 @@ No OCR, speech transcription or image understanding: such files are preserved an
 
 ```powershell
 # Windows workbench, from windows-workbench\
-python -X utf8 -m unittest discover -s tests -v      # 46 tests, about two minutes
+python -X utf8 -m unittest discover -s tests -v      # 49 tests, about two minutes
 python -X utf8 app.py --port 4783 --data-dir D:\cases --no-example
 ```
 

@@ -234,7 +234,7 @@ function searchDialog(){
     try{const data=await api(`/api/search?q=${encodeURIComponent(q)}&mode=${dialog.querySelector('#search-mode').value}`);result.innerHTML=data.results.map(r=>`<button class="search-result" data-search-select="${r.id}" data-iid="${r.investigation_id||r.id}"><span>${badge(r.kind)} ${esc(r.match_type)}</span><strong>${esc(label(r))}</strong><small>${esc(short(r.statement||r.description||r.filename,180))}</small></button>`).join('')||'<p>No matching evidence found. The question can still become a research branch.</p>';result.innerHTML+=`<button type="button" id="research-search" class="accent">Investigate this query ${icon('arrow')}</button>`;dialog.querySelector('#research-search').onclick=()=>researchDialog(q);}
     catch(error){result.textContent=error.message;}
   };
-  dialog.querySelector('#run-search').onclick=run;
+  dialog.querySelector('#run-search').onclick=run;dialog.querySelector('#global-search').focus();
   dialog.querySelector('#global-search').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();run();}};
 }
 async function historyDialog(){
@@ -316,7 +316,8 @@ function wireDrop(){
 }
 
 document.addEventListener('click',async e=>{
-  const el=e.target.closest('button,a[data-action],tr[data-select],g[data-select]');if(!el)return;
+  const el=e.target.closest('button,a[data-action],tr[data-select],g[data-select]');if(!el||el.dataset.busy)return;
+  el.dataset.busy='1';
   try{
     if(el.dataset.action){e.preventDefault();await actions[el.dataset.action]?.();}
     else if(el.dataset.openInvestigation){state.iid=el.dataset.openInvestigation;state.selected=null;state.focusId=undefined;state.query='';state.snapshot=null;state.page='overview';await load();}
@@ -337,6 +338,7 @@ document.addEventListener('click',async e=>{
     else if(el.dataset.checkWatch){const w=state.records.find(r=>r.id===el.dataset.checkWatch);await api('/api/operations',{investigation_id:state.iid,mode:'monitor',objective:w.title,options:{watch_id:w.id}});await afterMutation('Source check queued.');}
     else if(el.dataset.searchSelect){dialog.close();state.iid=el.dataset.iid;state.selected=el.dataset.searchSelect;state.page='weave';state.view='evidence';state.snapshot=null;await load();}
   }catch(error){toast(error.message,true);}
+  finally{delete el.dataset.busy;}
 });
 document.addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();searchDialog();}
