@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import io
+import ipaddress
 import json
 import os
 import tempfile
@@ -14,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from app import Application, make_handler
+from app import Application, WorkbenchServer, make_handler
 from rabbit.conflicts import find as find_conflicts
 from rabbit.engine import Engine
 from rabbit.exporting import archive, dossier, restore
@@ -475,6 +476,30 @@ class CoreTests(unittest.TestCase):
         application.post("/api/records/"+self.i["id"],{"status":"archived"})
         self.assertFalse(engine.watch_due(watch))
         self.assertFalse(engine.watch_due({**watch,"enabled":False}))
+
+    def test_only_this_computers_own_names_are_served(self):
+        application=Application(self.temp.name,example=False);self.engine=application.engine
+        server=WorkbenchServer(0,make_handler(application),allowed_hosts=["Bench.Example"])
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        port=server.server_port
+        def status(host,post=False):
+            request=urllib.request.Request(f"http://127.0.0.1:{port}/api/"+("investigations" if post else "health"),headers={"Host":host,"Content-Type":"application/json"},data=json.dumps({"title":"From another name"}).encode() if post else None)
+            try:
+                return urllib.request.urlopen(request).status
+            except urllib.error.HTTPError as error:
+                return error.code
+        try:
+            for host in (f"127.0.0.1:{port}",f"localhost:{port}","localhost",f"bench.example:{port}"):
+                self.assertEqual(200,status(host),host)
+            for host in (f"rebind.example:{port}","10.9.0.7",""):
+                self.assertEqual(403,status(host),host)
+            self.assertEqual(403,status(f"rebind.example:{port}",post=True))
+            self.assertEqual(1,len(self.store.list("investigation")))
+            server.lan=ipaddress.ip_network("10.9.0.0/24")
+            self.assertEqual(200,status(f"10.9.0.7:{port}"))
+            self.assertEqual(403,status(f"10.8.0.7:{port}"))
+        finally:
+            server.shutdown();server.server_close()
 
     def test_local_http_api_roundtrip_and_immutable_artifacts(self):
         application=Application(self.temp.name,example=False)

@@ -28,6 +28,8 @@ The server starts on loopback by default. Stop the terminal with Ctrl+C when sta
 
 Choose **RABBIT-HOLE (LAN)** from Start or run `start-lan.cmd` from the source folder. These start port `4783` for clients on `192.168.0.0/24`. On another device, open `http://<host-LAN-IP>:4783/`. On the original build machine that address is `http://192.168.0.250:4783/`. For another subnet, pass it explicitly with `python -X utf8 app.py --lan 192.168.1.0/24` or `RabbitHole.exe --lan 192.168.1.0/24`.
 
+The server answers only to its own names and addresses: `localhost`, this computer's name, loopback addresses, and in LAN mode addresses inside the chosen subnet. A request that arrives under any other name is refused, which stops a web page on another site from reaching the app through your browser. To reach it by another name, such as a DNS alias, add `--allow-host that-name`.
+
 LAN mode serves the same shared investigations and controls over HTTP without sign-in. Use it on a network you trust. Windows Firewall must allow the server executable on the private network. If adding an inbound rule for the installed launcher, scope it to TCP port `4783`, the selected subnet, and the bundled `app\runtime\python.exe`. Stop the current server before starting a second LAN instance on that port.
 
 To build the installer, use the [portable NSIS compiler](https://nsis.sourceforge.io/Download) and run:

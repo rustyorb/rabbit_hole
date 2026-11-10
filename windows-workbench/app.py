@@ -5,6 +5,7 @@ import json
 import mimetypes
 import os
 import re
+import socket
 import sys
 import threading
 import urllib.parse
@@ -186,7 +187,27 @@ def make_handler(application):
             self.end_headers()
             self.wfile.write(data)
 
+        def trusted_host(self):
+            # A page on another site can point its own domain name at this machine (DNS rebinding) and then
+            # read or change investigations from the visitor's browser. That request carries the other
+            # site's name in Host, so only this machine's own names and addresses are served.
+            host = (self.headers.get("Host") or "").strip().lower()
+            name = (host if host.endswith("]") else host.rsplit(":", 1)[0]).strip("[]")
+            if name in {"localhost", socket.gethostname().lower(), *getattr(self.server, "allowed_hosts", ())}:
+                return True
+            try:
+                address = ipaddress.ip_address(name)
+            except ValueError:
+                return False
+            lan = getattr(self.server, "lan", None)
+            return address.is_loopback or (lan is not None and address.version == 4 and address in lan)
+
+        def refuse_host(self):
+            self.send({"error": "This address is not served. Open the app at its own address, or start it with --allow-host for another name."}, status=403)
+
         def do_GET(self):
+            if not self.trusted_host():
+                return self.refuse_host()
             parsed = urllib.parse.urlparse(self.path)
             path, query = parsed.path, urllib.parse.parse_qs(parsed.query)
             store = application.store
@@ -238,6 +259,8 @@ def make_handler(application):
                 self.send({"error": str(error)}, status=500)
 
         def do_POST(self):
+            if not self.trusted_host():
+                return self.refuse_host()
             try:
                 # This local application accepts its own browser origin, without a login flow.
                 origin = self.headers.get("Origin")
@@ -254,8 +277,9 @@ def make_handler(application):
 
 
 class WorkbenchServer(ThreadingHTTPServer):
-    def __init__(self, port, handler, lan=None):
+    def __init__(self, port, handler, lan=None, allowed_hosts=()):
         self.lan = lan
+        self.allowed_hosts = {name.strip().lower() for name in allowed_hosts}
         super().__init__(("0.0.0.0" if lan else "127.0.0.1", port), handler)
 
     def verify_request(self, request, client_address):
@@ -268,12 +292,14 @@ def main():
     parser.add_argument("--port", type=int, default=4783)
     parser.add_argument("--lan", type=ipaddress.IPv4Network, metavar="IPV4_SUBNET",
                         help="Also accept connections from this IPv4 subnet")
+    parser.add_argument("--allow-host", action="append", default=[], metavar="NAME",
+                        help="Also answer to this host name (for a name other than localhost or this computer's own)")
     parser.add_argument("--data-dir", default=str(ROOT / "data"))
     parser.add_argument("--no-example", action="store_true")
     parser.add_argument("--stop-on-stdin", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     application = Application(args.data_dir, not args.no_example)
-    server = WorkbenchServer(args.port, make_handler(application), args.lan)
+    server = WorkbenchServer(args.port, make_handler(application), args.lan, args.allow_host)
     print(f"RABBIT//HOLE http://127.0.0.1:{server.server_port}\nEvidence: {application.store.root}", flush=True)
     if args.lan:
         print(f"LAN clients: {args.lan}", flush=True)
