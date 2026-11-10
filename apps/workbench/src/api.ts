@@ -12,7 +12,21 @@ export type AgentTrace = {
   error: string | null;
 };
 
+export type TribunalResult = {
+  campaignId: string;
+  terminated: boolean;
+  /** False when the ledger cap was reached and the campaign record was refused; the traces are still returned. */
+  recorded: boolean;
+  traces: AgentTrace[];
+  recordedContradictions: { claimId: string; otherClaimId: string }[];
+  /** "models" when the panel's briefs came from more than one model, "context" when isolation alone separated them. */
+  independence: "models" | "context";
+  dossier: Dossier;
+};
+
 export type FrontierResult = {
+  campaignId: string;
+  terminated: boolean;
   traces: AgentTrace[];
   targets: string[];
   fetched: { url: string; artifactId: string; claims: number }[];
@@ -55,6 +69,8 @@ export type Health = {
   contract: string;
   lanes: ModelLaneReport[];
   warnings: string[];
+  /** The web search backend agents may use for leads, or null with the reason none is configured. */
+  search: { backend: string | null; reachable: boolean; detail: string };
 };
 
 export type GoldenCase = {
@@ -276,6 +292,16 @@ export const api = {
     return response.json() as Promise<Dossier>;
   },
 
+  async restore(id: string, targetId: string): Promise<Dossier> {
+    const response = await fetch(`/api/investigations/${id}/restores`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ targetId }),
+    });
+    if (!response.ok) return fail(response);
+    return response.json() as Promise<Dossier>;
+  },
+
   async merge(id: string, entityIds: string[], label: string): Promise<Dossier> {
     const response = await fetch(`/api/investigations/${id}/identities`, {
       method: "POST",
@@ -450,22 +476,14 @@ export const api = {
     return response.json() as Promise<FrontierResult>;
   },
 
-  async tribunal(
-    id: string,
-    claimId: string,
-  ): Promise<{ recorded: boolean; traces: AgentTrace[]; recordedContradictions: { claimId: string; otherClaimId: string }[]; dossier: Dossier }> {
+  async tribunal(id: string, claimId: string): Promise<TribunalResult> {
     const response = await fetch(`/api/investigations/${id}/tribunal`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ claimId, maxTurns: 14, maxToolCalls: 9 }),
     });
     if (!response.ok) return fail(response);
-    return response.json() as Promise<{
-      recorded: boolean;
-      traces: AgentTrace[];
-      recordedContradictions: { claimId: string; otherClaimId: string }[];
-      dossier: Dossier;
-    }>;
+    return response.json() as Promise<TribunalResult>;
   },
 
   async contradict(id: string, claimId: string, otherClaimId: string): Promise<Dossier> {

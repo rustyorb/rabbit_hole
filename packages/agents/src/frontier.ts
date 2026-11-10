@@ -136,13 +136,17 @@ export async function revisitOpenQuestions(input: {
   );
 
   // A burrow this pass launches works under the pass's contract: its agents may not fetch what the
-  // Frontier itself is not authorized to fetch unasked.
+  // Frontier itself is not authorized to fetch unasked. The same contract covers web search. With
+  // fetching on, an agent may search, and each lead says whether its host is one the policy lets
+  // this run fetch. With fetching off, nothing leaves the machine unasked, and a search query,
+  // which names what the investigation is looking into, is not sent either.
   const burrowTools: ToolOptions = {
     ...input.toolOptions,
     fetchRefusal: (url) => {
       if (!policy.autoFetch) return "the investigation's policy does not authorize fetching without approval";
       return policyAllowsHost(policy, url) ? null : "the host is not in the policy's authorized list";
     },
+    searchRefusal: () => (policy.autoFetch ? null : "the investigation's policy does not authorize reaching the web without approval"),
   };
   const budgetTurns = Math.min(input.maxTurns ?? policy.maxTurnsPerPass, policy.maxTurnsPerPass);
   let spentTurns = 0;

@@ -311,11 +311,26 @@ export type Echo = {
   disagreement: { here: string; there: string } | null;
 };
 
+/**
+ * A record that a tombstone took out of view and no restore has brought back. The dossier lists
+ * them so that what was hidden can be seen, and undone, without reading the event log.
+ */
+export type Tombstone = {
+  targetId: string;
+  targetKind: "artifact" | "claim" | "entity";
+  /** The artifact title, claim text or entity name, as it stood when it left the view. */
+  label: string;
+  recordedAt: string;
+  /** For an artifact: the claims and entities read from it, which are out of view with it. */
+  hides: { claims: number; entities: number };
+};
+
 export type Dossier = {
   investigation: Investigation;
   artifacts: Artifact[];
   entities: Entity[];
   claims: Claim[];
+  tombstones: Tombstone[];
   relationships: Relationship[];
   operations: Operation[];
   hypotheses: Hypothesis[];

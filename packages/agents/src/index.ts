@@ -1,6 +1,6 @@
-export { modelConfigHelp, modelFromEnv, modelFromEnvAsync, modelFromSpec, scriptedModel, MODEL_PROVIDERS } from "./model.js";
+export { modelConfigHelp, modelFromEnv, modelFromEnvAsync, modelFromSpec, resolveModelFromEnv, scriptedModel, MODEL_PROVIDERS } from "./model.js";
 export type { LanguageModel, ModelProbe, ModelProvider } from "./model.js";
-export { createRouter, singleLaneRouter, routerFromEnv, roleTier, isRouter, resolveModel } from "./router.js";
+export { createRouter, singleLaneRouter, routerFromEnv, fabricFromEnv, roleTier, isRouter, resolveModel } from "./router.js";
 export type { ModelRouter, ModelLane, ModelTier, ModelSource, LaneReport } from "./router.js";
 export { runGoldenSet, GOLDEN_CASE_NAMES } from "./evals.js";
 export type { GoldenReport, GoldenCase } from "./evals.js";
@@ -16,5 +16,8 @@ export type { AgentTrace } from "./run.js";
 export { CONTRACT_VERSION } from "./contract.js";
 export type { AgentRole, Finding, PlannedTask } from "./contract.js";
 export type { ToolOptions } from "./tools.js";
+export { searchFromEnv, SEARCH_BACKENDS } from "./search.js";
+export type { WebSearch, SearchBackend, SearchLead, SearchOutcome } from "./search.js";
+export { groundedIn } from "./grounding.js";
 export { rankTasks, scoreTask, allocateTurns, gainTerms } from "./prioritize.js";
 export type { GainScore, GainContext, GainOptions, RankedTask, SkippedTask } from "./prioritize.js";

@@ -170,7 +170,7 @@ This repository holds two programs built toward the same idea. They share no cod
 | What it is | The interface shown on this page. Python standard library, SQLite, browser JavaScript. | An append-only event ledger with an agent workforce and a React workbench. |
 | Strongest at | The whole path a person walks: collect, follow, review, keep going. Provider settings, archives, installer. | Rigour underneath: a claim's status is computed from provenance by rule and can never be typed in; agents must show a tool observation for anything they call retrieved. |
 | Storage | Records with full revision history | Events only; everything else is derived on read |
-| Tests | 69 | 164 |
+| Tests | 69 | 225 |
 
 The long-range plan is [`rabbithole_project_overview.md`](rabbithole_project_overview.md). [`docs/OVERVIEW_PROGRESS.md`](docs/OVERVIEW_PROGRESS.md) scores the TypeScript edition against it: 72.3% of the way, against a bar of 85% before anything is called done.
 
@@ -217,7 +217,7 @@ Yes. **Export → Complete research archive** gives one ZIP with the originals, 
 <details>
 <summary>What can it not do yet?</summary>
 
-No OCR, speech transcription or image understanding: such files are preserved and can be given a transcript. The map is a coordinate grid, not a real map. Entity matching across sources is by spelling only. The providers have been run for real (see the Windows workbench README for which), but model quality is not claimed, and an OpenAI chat, Ollama and SearXNG were not reachable when that was done.
+No OCR, speech transcription or image understanding: such files are preserved and can be given a transcript. The map is a coordinate grid, not a real map. Entity matching across sources is by spelling only. The providers have been run for real in both editions (the Windows workbench README lists which; the TypeScript edition's golden set, burrow, tribunal and Frontier ran on 10 November 2026 against Anthropic, OpenRouter, Venice, Gemini and LM Studio models). Model quality is not claimed, and an OpenAI chat, Ollama and a live SearXNG search were not reachable when that was done.
 </details>
 
 <p align="center"><img src="docs/readme/divider.svg" alt="" width="100%"></p>
@@ -232,7 +232,7 @@ python -X utf8 app.py --port 4783 --data-dir D:\cases --no-example
 
 ```bash
 # TypeScript edition, from the repository root
-pnpm test          # 164 tests across evidence, ingest, agents and server
+pnpm test          # 225 tests across evidence, ingest, agents and server
 pnpm typecheck
 pnpm --filter @rabbit-hole/agents exec vitest run tests/router.test.ts   # one file
 ```
@@ -246,10 +246,14 @@ pnpm --filter @rabbit-hole/agents exec vitest run tests/router.test.ts   # one f
   - OpenRouter: `OPENROUTER_API_KEY`, with `OPENROUTER_MODEL` and optionally `OPENROUTER_BASE_URL`, `OPENROUTER_HTTP_REFERER`, `OPENROUTER_APP_TITLE`
   - Venice AI: `VENICE_API_KEY`, with `VENICE_MODEL` and optionally `VENICE_BASE_URL`
   - LM Studio: `LMSTUDIO_BASE_URL` (default `http://127.0.0.1:1234/v1`), optionally `LMSTUDIO_MODEL` and `LMSTUDIO_API_KEY`; the loaded model is detected at startup if unset
-  - Anthropic: `ANTHROPIC_API_KEY`, optionally `ANTHROPIC_MODEL`
-  - OpenAI: `OPENAI_API_KEY`, optionally `OPENAI_BASE_URL` and `OPENAI_MODEL`
+  - Anthropic: `ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL`, optionally `ANTHROPIC_EFFORT`
+  - OpenAI: `OPENAI_API_KEY` and `OPENAI_MODEL`, optionally `OPENAI_BASE_URL`
+  - Gemini: `GEMINI_API_KEY` and `GEMINI_MODEL`
+  - No model id is assumed: a cloud key without its `_MODEL` is reported in health and not used
+  - `RABBIT_MODEL_MAX_TOKENS` caps each call's output; `RABBIT_MODEL_TIMEOUT_MS` (default 180000) bounds it
+  - Web search for agents: `SEARXNG_BASE_URL`, `BRAVE_SEARCH_API_KEY` or `TAVILY_API_KEY`; `RABBIT_SEARCH=searxng|brave|tavily|off` chooses. Results are leads; a page counts only after it is fetched and preserved
   - Ollama at `http://127.0.0.1:11434` is detected when nothing else is set
-  - `RABBIT_MODEL=openrouter|venice|lmstudio|ollama` forces a provider; `RABBIT_MODEL_ID` overrides the model
+  - `RABBIT_MODEL=openrouter|venice|lmstudio|ollama|anthropic|openai|openai-compat|gemini` forces a provider; `RABBIT_MODEL_ID` overrides the model
   - `RABBIT_MODEL_LIGHT`, `RABBIT_MODEL_DEEP` and `RABBIT_MODEL_PANEL` take `provider:model` and route light and deep roles to different models
 
   Without a model, ingest, graph and dossier still work, and Investigate, Tribunal and Frontier answer `model_unavailable`.

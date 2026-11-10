@@ -55,6 +55,8 @@ type ActiveCampaign = {
   investigationId: string;
   kind: "burrow" | "tribunal" | "frontier" | "evals";
   subjectId: string;
+  /** A burrow forked onto a follow-up is a different run from the plain burrow on the same subject. */
+  objective: string | null;
   startedAt: string;
   controller: AbortController;
   /** When set, lanes wait on this promise before their next model call. */
@@ -69,7 +71,17 @@ const MAX_BODY_BYTES = 64 * 1024 * 1024;
 
 export function createApp(
   store: EvidenceStore,
-  options?: { model?: ModelSource | null; openScratchStore?: () => EvidenceStore; toolOptions?: ToolOptions; maxBodyBytes?: number },
+  options?: {
+    model?: ModelSource | null;
+    /** Why a provider the environment points at is not in use; /api/health shows these even when there is no model at all. */
+    modelNotes?: string[];
+    openScratchStore?: () => EvidenceStore;
+    /** Carries the web search backend (`search`) when one is configured. */
+    toolOptions?: ToolOptions;
+    /** How the web search backend was chosen, or why there is none. */
+    searchDetail?: string;
+    maxBodyBytes?: number;
+  },
 ): Hono {
   const model = options?.model ?? null;
   const toolOptions = options?.toolOptions;
@@ -103,10 +115,24 @@ export function createApp(
   // In-flight agent campaigns. The ledger holds the durable record; this map only exists so a
   // person can terminate a run that is still spending budget.
   const active = new Map<string, ActiveCampaign>();
-  const startCampaign = (investigationId: string, kind: ActiveCampaign["kind"], subjectId: string): ActiveCampaign => {
-    const campaign: ActiveCampaign = { id: randomUUID(), investigationId, kind, subjectId, startedAt: new Date().toISOString(), controller: new AbortController(), paused: null, pausedAt: null };
+  const startCampaign = (investigationId: string, kind: ActiveCampaign["kind"], subjectId: string, objective: string | null = null): ActiveCampaign => {
+    const campaign: ActiveCampaign = { id: randomUUID(), investigationId, kind, subjectId, objective, startedAt: new Date().toISOString(), controller: new AbortController(), paused: null, pausedAt: null };
     active.set(campaign.id, campaign);
     return campaign;
+  };
+  // The same launch arriving twice (a double click, a retried request) must not run twice. A run that
+  // has been told to stop no longer counts, so it can be launched again without waiting for it to wind down.
+  const alreadyRunning = (investigationId: string, kind: ActiveCampaign["kind"], subjectId: string, objective: string | null = null) => {
+    const twin = [...active.values()].find(
+      (item) => item.investigationId === investigationId && item.kind === kind && item.subjectId === subjectId && item.objective === objective && !item.controller.signal.aborted,
+    );
+    if (!twin) return null;
+    const what = kind === "evals" ? `The golden set on ${subjectId}` : kind === "frontier" ? "A Frontier pass on this investigation" : `A ${kind} on this subject`;
+    return {
+      error: "already_running",
+      campaignId: twin.id,
+      message: `${what} has been running since ${twin.startedAt.slice(11, 19)} UTC. A second one was not started; wait for it, or terminate it first.`,
+    };
   };
   // The gate every lane awaits before a model call. Pausing swaps in an unresolved promise;
   // resuming resolves it. A terminate while paused also releases the gate so the lane can record why it stopped.
@@ -190,20 +216,33 @@ export function createApp(
     return c.json({ error: "internal", message: "Ledger request failed." }, 500);
   });
 
+  // The web search backend agents may use for leads: which one, how it was chosen, and whether it answers.
+  const searchHealth = async () => {
+    const search = toolOptions?.search ?? null;
+    if (!search) return { backend: null, reachable: false, detail: options?.searchDetail ?? "No web search backend is configured." };
+    const probe = await search.probe();
+    const chosen = options?.searchDetail ?? `Web search uses ${search.backend}.`;
+    return { backend: search.backend, reachable: probe.reachable, detail: probe.reachable ? chosen : `${chosen} ${probe.detail}` };
+  };
+
   app.get("/api/health", async (c) => {
-    if (!model) return c.json({ ok: true, model: null, reachable: false, detail: "No model configured.", contract: CONTRACT_VERSION, lanes: [], warnings: [] });
+    if (!model) {
+      // "No model" always comes with the reason: what the environment asked for and why it was not used.
+      const notes = options?.modelNotes ?? [];
+      return c.json({ ok: true, model: null, reachable: false, detail: [...notes, modelHelp()].join(" "), contract: CONTRACT_VERSION, lanes: [], warnings: notes, search: await searchHealth() });
+    }
     if (isRouter(model)) {
-      const lanes = await model.probe();
+      const [lanes, search] = await Promise.all([model.probe(), searchHealth()]);
       const primary = model.pick("investigator");
       const unreachable = lanes.filter((lane) => !lane.reachable);
       const detail =
         unreachable.length === 0
           ? `${lanes.length} lane${lanes.length === 1 ? "" : "s"} reachable.`
           : unreachable.map((lane) => `${lane.tier} ${lane.model}: ${lane.detail}`).join(" ");
-      return c.json({ ok: true, model: primary.id, reachable: unreachable.length === 0, detail, contract: CONTRACT_VERSION, lanes, warnings: model.warnings });
+      return c.json({ ok: true, model: primary.id, reachable: unreachable.length === 0, detail, contract: CONTRACT_VERSION, lanes, warnings: model.warnings, search });
     }
-    const probe = model.probe ? await model.probe() : { reachable: true, detail: "Configured (not probed)." };
-    return c.json({ ok: true, model: model.id, reachable: probe.reachable, detail: probe.detail, contract: CONTRACT_VERSION, lanes: [], warnings: [] });
+    const [probe, search] = await Promise.all([model.probe ? model.probe() : { reachable: true, detail: "Configured (not probed)." }, searchHealth()]);
+    return c.json({ ok: true, model: model.id, reachable: probe.reachable, detail: probe.detail, contract: CONTRACT_VERSION, lanes: [], warnings: [], search });
   });
 
   // The golden set. Reports are kept in memory per model id so the Agents view can show the last
@@ -217,6 +256,8 @@ export function createApp(
     const tier = body["tier"] === "deep" ? "deep" : "light";
     const only = Array.isArray(body["only"]) ? body["only"].filter((item): item is string => typeof item === "string") : undefined;
     const target = isRouter(model) ? model.pick(tier === "deep" ? "skeptic" : "investigator") : model;
+    const twin = alreadyRunning("golden", "evals", target.id);
+    if (twin) return c.json(twin, 409);
     const campaign = startCampaign("golden", "evals", target.id);
     try {
       const report = await runGoldenSet({ model: target, openScratchStore: options.openScratchStore, only, signal: campaign.controller.signal });
@@ -382,7 +423,9 @@ export function createApp(
     const subjectId = typeof body["subjectId"] === "string" ? body["subjectId"] : "";
     // A fork or resume: the same subject, but a branch's follow-up as the objective.
     const objective = typeof body["objective"] === "string" && body["objective"].trim() ? body["objective"].trim() : null;
-    const campaign = startCampaign(c.req.param("id"), "burrow", subjectId);
+    const twin = alreadyRunning(c.req.param("id"), "burrow", subjectId, objective);
+    if (twin) return c.json(twin, 409);
+    const campaign = startCampaign(c.req.param("id"), "burrow", subjectId, objective);
     try {
       const result = await investigate({
         store,
@@ -429,6 +472,8 @@ export function createApp(
     if (!model) return c.json({ error: "model_unavailable", message: modelHelp() }, 503);
     const body = await readJson(c.req.raw);
     const claimId = typeof body["claimId"] === "string" ? body["claimId"] : "";
+    const twin = alreadyRunning(c.req.param("id"), "tribunal", claimId);
+    if (twin) return c.json(twin, 409);
     const campaign = startCampaign(c.req.param("id"), "tribunal", claimId);
     try {
       const result = await conveneTribunal({
@@ -454,6 +499,8 @@ export function createApp(
         recorded,
         traces: result.traces,
         recordedContradictions: result.recordedContradictions,
+        // "models" when the panel's briefs came from more than one model, "context" when isolation alone separated them.
+        independence: result.independence,
         dossier: store.readInvestigation(c.req.param("id")),
       });
     } catch (error) {
@@ -491,6 +538,8 @@ export function createApp(
 
   app.post("/api/investigations/:id/frontier", async (c) => {
     const body = await readJson(c.req.raw);
+    const twin = alreadyRunning(c.req.param("id"), "frontier", "frontier");
+    if (twin) return c.json(twin, 409);
     const campaign = startCampaign(c.req.param("id"), "frontier", "frontier");
     try {
       const result = await runFrontierPass(store, model, toolOptions, c.req.param("id"), {

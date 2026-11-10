@@ -71,6 +71,72 @@ describe("campaign control", () => {
     expect((await (await postJson(app, "/api/campaigns/nope/stop", {})).json()) as { error: string }).toMatchObject({ error: "not_found" });
   });
 
+  test("the same launch arriving twice runs once: the second is refused while the first is in flight, and allowed after", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "rh-campaigns-"));
+    const store = openStore({ dbPath: path.join(dir, "ledger.sqlite"), blobDir: path.join(dir, "blobs") });
+    open.push(store);
+    const investigation = store.openInvestigation("Double click");
+    const text = "Northline Instruments shipped the Kite-4 relay to Harbor Station on 12 March 1978.";
+    const filed = store.ingestDocument({
+      investigationId: investigation.id,
+      title: "Memo",
+      mediaType: "text/plain",
+      filename: null,
+      bytes: Buffer.from(text),
+      text,
+      validFrom: null,
+      extraction: { claims: [{ text, start: 0, end: text.length }], entities: [], mentions: [] },
+    });
+    const claimId = filed.claimIds[0]!;
+    let calls = 0;
+    const model: LanguageModel = {
+      id: "slow-scripted",
+      async complete({ system }) {
+        calls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        if (/planner agent/.test(system)) return JSON.stringify({ action: "finish", tasks: [{ role: "investigator", objective: "Read the Kite-4 relay memo." }], findings: [], uncertainty: "", nextActions: [] });
+        return JSON.stringify({ action: "finish", findings: [], uncertainty: "", nextActions: [] });
+      },
+    };
+    const app = createApp(store, { model, openScratchStore: () => openStore({ dbPath: path.join(mkdtempSync(path.join(tmpdir(), "rh-golden-")), "ledger.sqlite"), blobDir: path.join(dir, "scratch-blobs") }) });
+    const burrow = { subjectId: claimId, depth: 1 };
+
+    // Two clicks in the same instant: one campaign, one refusal that says what is already running.
+    const [first, second] = await Promise.all([postJson(app, `/api/investigations/${investigation.id}/burrow`, burrow), postJson(app, `/api/investigations/${investigation.id}/burrow`, burrow)]);
+    expect([first.status, second.status].sort()).toEqual([200, 409]);
+    const refused = (await (first.status === 409 ? first : second).json()) as { error: string; message: string; campaignId: string };
+    expect(refused.error).toBe("already_running");
+    expect(refused.message).toMatch(/^A burrow on this subject has been running since \d\d:\d\d:\d\d UTC\. A second one was not started; wait for it, or terminate it first\.$/);
+    expect(store.readInvestigation(investigation.id)!.agentCampaigns).toHaveLength(1);
+    expect(calls).toBe(2);
+
+    // Something for a Frontier pass to work on, so that the pass is still in flight when its twin arrives.
+    const log = "Harbor Station logged the Kite-4 relay in its receiving book.";
+    const logged = store.ingestDocument({ investigationId: investigation.id, title: "Log", mediaType: "text/plain", filename: null, bytes: Buffer.from(log), text: log, validFrom: null, extraction: { claims: [{ text: log, start: 0, end: log.length }], entities: [], mentions: [] } });
+    store.addWatch({ investigationId: investigation.id, subjectId: logged.claimIds[0]! });
+
+    // A different run on the same subject is not a duplicate: a fork onto a follow-up, and a tribunal.
+    const [plain, fork, tribunal, tribunalAgain, frontier, frontierAgain, evals, evalsAgain] = await Promise.all([
+      postJson(app, `/api/investigations/${investigation.id}/burrow`, burrow),
+      postJson(app, `/api/investigations/${investigation.id}/burrow`, { ...burrow, objective: "Look for the Harbor Station receiving book." }),
+      postJson(app, `/api/investigations/${investigation.id}/tribunal`, { claimId }),
+      postJson(app, `/api/investigations/${investigation.id}/tribunal`, { claimId }),
+      postJson(app, `/api/investigations/${investigation.id}/frontier`, {}),
+      postJson(app, `/api/investigations/${investigation.id}/frontier`, {}),
+      postJson(app, "/api/evals", { tier: "light", only: ["plan_contract"] }),
+      postJson(app, "/api/evals", { tier: "light", only: ["plan_contract"] }),
+    ]);
+    expect([plain.status, fork.status]).toEqual([200, 200]);
+    expect([tribunal.status, tribunalAgain.status]).toEqual([200, 409]);
+    expect([frontier.status, frontierAgain.status]).toEqual([200, 409]);
+    expect([evals.status, evalsAgain.status]).toEqual([200, 409]);
+    expect(((await evalsAgain.json()) as { message: string }).message).toContain("The golden set on slow-scripted has been running since");
+
+    // Once the first has finished, the same launch is a new run.
+    expect((await postJson(app, `/api/investigations/${investigation.id}/tribunal`, { claimId })).status).toBe(200);
+    expect((await (await app.request("/api/campaigns/active")).json()) as unknown[]).toEqual([]);
+  });
+
   test("a burrow or a tribunal that finishes after the ledger cap is spent still returns its traces, marked as not recorded", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "rh-campaigns-"));
     const store = openStore({ dbPath: path.join(dir, "ledger.sqlite"), blobDir: path.join(dir, "blobs") });

@@ -3,7 +3,7 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
-import type { LanguageModel, ModelRouter } from "@rabbit-hole/agents";
+import type { LanguageModel, ModelRouter, WebSearch } from "@rabbit-hole/agents";
 import { openStore, type EvidenceStore } from "@rabbit-hole/evidence";
 import { createApp, runDueFrontiers } from "../src/app.js";
 
@@ -171,6 +171,123 @@ describe("frontier", () => {
     expect(otherHost.observed[0]).toContain("the host is not in the policy's authorized list");
     // A burrow a person launched is their own decision; the Frontier's contract does not gate it.
     expect((await run({ autoFetch: false }, "burrow")).fetched).toBe(1);
+  });
+
+  test("web search under the Frontier's contract: a lead is fetched only where the policy allows, and with fetching off no query leaves the machine", async () => {
+    // The investigator searches the web, then tries to fetch both leads, then reports. One lead is on this
+    // test's own server (127.0.0.1); the other is on a host that must never be contacted. The search
+    // engine's snippet for the notice is out of date: it says 1981, the page itself says 1979.
+    noticeBody = "<html><title>Kite-4 notice</title><body><p>Northline Instruments withdrew Kite-4 in 1979.</p></body></html>";
+    const model: LanguageModel = {
+      id: "searcher",
+      async complete({ system, messages }) {
+        if (/planner agent/.test(system)) return JSON.stringify({ action: "finish", tasks: [{ role: "investigator", objective: "Kite-4 withdrawn in 1981 or 1979: look for the withdrawal notice." }], findings: [], uncertainty: "", nextActions: [] });
+        const turn = (messages.length - 1) / 2;
+        if (turn === 0) return JSON.stringify({ action: "tool", tool: "web_search", input: { query: "Kite-4 withdrawal notice" } });
+        if (turn === 1) return JSON.stringify({ action: "tool", tool: "fetch_url", input: { url: `${base}/notice` } });
+        if (turn === 2) return JSON.stringify({ action: "tool", tool: "fetch_url", input: { url: "https://elsewhere.example/kite-4" } });
+        return JSON.stringify({
+          action: "finish",
+          findings: [
+            // On the page that was fetched and preserved.
+            { text: "Northline Instruments withdrew Kite-4 in 1979.", kind: "retrieved", subjectId: null },
+            // Only ever a search engine's snippet, and a stale one: the page that was fetched does not say this.
+            { text: "Northline Instruments withdrew Kite-4 in 1981.", kind: "retrieved", subjectId: null },
+            // A snippet for a page that was never fetched.
+            { text: "A collector's page dates the Kite-4 withdrawal to 1983.", kind: "retrieved", subjectId: null },
+          ],
+          uncertainty: "",
+          nextActions: [],
+        });
+      },
+    };
+    const run = async (policy: Record<string, unknown> | null, route: "frontier" | "burrow") => {
+      const queries: string[] = [];
+      const search: WebSearch = {
+        backend: "tavily",
+        async search(query) {
+          queries.push(query);
+          return {
+            leads: [
+              { title: "Kite-4 notice", url: `${base}/notice`, snippet: "Northline Instruments withdrew Kite-4 in 1981." },
+              { title: "Kite-4 collectors", url: "https://elsewhere.example/kite-4", snippet: "A collector's page dates the Kite-4 withdrawal to 1983." },
+            ],
+          };
+        },
+        probe: async () => ({ reachable: true, detail: "" }),
+      };
+      const dir = mkdtempSync(path.join(tmpdir(), "rh-frontier-"));
+      const store = openStore({ dbPath: path.join(dir, "ledger.sqlite"), blobDir: path.join(dir, "blobs") });
+      open.push(store);
+      const app = createApp(store, { model, toolOptions: { allowPrivateFetch: true, search } });
+      const id = store.openInvestigation("Leads").id;
+      const first = (await (await postJson(app, `/api/investigations/${id}/drop`, { title: "Memo", text: "Kite-4 was withdrawn in 1981." })).json()) as { result: { claimIds: string[] } };
+      await postJson(app, `/api/investigations/${id}/drop`, { title: "Log", text: "Kite-4 was withdrawn in 1979." });
+      if (policy) await postJson(app, `/api/investigations/${id}/frontier/policy`, policy);
+      const response = await postJson(app, `/api/investigations/${id}/${route}`, route === "burrow" ? { subjectId: first.result.claimIds[0], depth: 1 } : { limit: 1 });
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as { traces: { role: string; findings: { kind: string }[]; uncertainty: string }[] };
+      const dossier = store.readInvestigation(id)!;
+      const investigator = body.traces.find((trace) => trace.role === "investigator");
+      return {
+        queries,
+        fetched: dossier.artifacts.filter((artifact) => artifact.sourceUrl).map((artifact) => artifact.sourceUrl),
+        searches: dossier.operations.filter((op) => op.kind === "agent.search").map((op) => op.summary),
+        tools: dossier.operations.filter((op) => op.kind === "agent.tool").map((op) => op.summary),
+        kinds: investigator?.findings.map((finding) => finding.kind),
+        uncertainty: investigator?.uncertainty ?? "",
+      };
+    };
+
+    // Hosts restricted to this machine: the search runs, each lead says whether it may be fetched, and only the allowed one is.
+    const bound = await run({ allowedHosts: ["127.0.0.1"] }, "frontier");
+    expect(bound.queries).toEqual(["Kite-4 withdrawal notice"]);
+    expect(bound.searches).toEqual(['web_search backend=tavily results=2 query="Kite-4 withdrawal notice"']);
+    expect(bound.fetched).toEqual([`${base}/notice`]);
+    expect(bound.tools.some((summary) => summary.startsWith("fetch_url: URL fetch refused: the host is not in the policy's authorized list"))).toBe(true);
+    // What was on the preserved page is retrieved. What only the search engine said is not, and the trace says why.
+    expect(bound.kinds).toEqual(["retrieved", "unverified", "unverified"]);
+    expect(bound.uncertainty).toContain("2 findings repeat a web search lead that was not fetched");
+
+    // Fetching needs approval: the query is not sent at all, and the refusal is on the ledger with the query it stopped.
+    const unasked = await run({ autoFetch: false }, "frontier");
+    expect(unasked.queries).toEqual([]);
+    expect(unasked.fetched).toEqual([]);
+    expect(unasked.searches).toEqual(['web_search backend=none results=0 refused: the investigation\'s policy does not authorize reaching the web without approval. query="Kite-4 withdrawal notice"']);
+    expect(unasked.kinds).toEqual(["unverified", "unverified", "unverified"]);
+
+    // A burrow a person launched is their own decision: the search runs, and so does the fetch of the page on this machine.
+    const byHand = await run({ autoFetch: false }, "burrow");
+    expect(byHand.queries).toEqual(["Kite-4 withdrawal notice"]);
+    expect(byHand.fetched).toEqual([`${base}/notice`]);
+  });
+
+  test("a lead outside the policy's hosts is marked in the observation the agent reads", async () => {
+    let seen = "";
+    const model: LanguageModel = {
+      id: "reader",
+      async complete({ system, messages }) {
+        if (/planner agent/.test(system)) return JSON.stringify({ action: "finish", tasks: [{ role: "investigator", objective: "Kite-4 withdrawn in 1981 or 1979: look for the withdrawal notice." }], findings: [], uncertainty: "", nextActions: [] });
+        if (messages.length === 1) return JSON.stringify({ action: "tool", tool: "web_search", input: { query: "Kite-4 notice" } });
+        seen = messages[2]!.content;
+        return JSON.stringify({ action: "finish", findings: [], uncertainty: "", nextActions: [] });
+      },
+    };
+    const search: WebSearch = {
+      backend: "brave",
+      search: async () => ({ leads: [{ title: "Kite-4 notice", url: `${base}/notice`, snippet: "" }, { title: "Kite-4 collectors", url: "https://elsewhere.example/kite-4", snippet: "" }] }),
+      probe: async () => ({ reachable: true, detail: "" }),
+    };
+    const dir = mkdtempSync(path.join(tmpdir(), "rh-frontier-"));
+    const store = openStore({ dbPath: path.join(dir, "ledger.sqlite"), blobDir: path.join(dir, "blobs") });
+    open.push(store);
+    const app = createApp(store, { model, toolOptions: { allowPrivateFetch: true, search } });
+    const id = store.openInvestigation("Marked").id;
+    await postJson(app, `/api/investigations/${id}/drop`, { title: "Memo", text: "Kite-4 was withdrawn in 1981." });
+    await postJson(app, `/api/investigations/${id}/drop`, { title: "Log", text: "Kite-4 was withdrawn in 1979." });
+    await postJson(app, `/api/investigations/${id}/frontier/policy`, { allowedHosts: ["127.0.0.1"] });
+    await postJson(app, `/api/investigations/${id}/frontier`, { limit: 1 });
+    expect(seen).toContain(`1. Kite-4 notice\n   ${base}/notice\n2. Kite-4 collectors\n   https://elsewhere.example/kite-4\n   fetch_url is not authorized for this lead in this run: the host is not in the policy's authorized list.`);
   });
 
   test("a pass spends no more model turns than the policy's turns per pass", async () => {

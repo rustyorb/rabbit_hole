@@ -79,6 +79,39 @@ describe("foundation provenance", () => {
     expect(store.readInvestigation(investigation.id)?.claims).toHaveLength(1);
   });
 
+  test("the dossier lists what is tombstoned, with what each one hides, until it is restored", () => {
+    let clock = "2020-01-01T00:00:00.000Z";
+    const store = tempStore(() => clock);
+    const investigation = store.openInvestigation("Withdrawn");
+    const memo = drop(store, investigation.id, "Northline memo", "Northline Instruments shipped the Kite-4 relay to Harbor Station.");
+    const log = drop(store, investigation.id, "Harbor log", "Harbor Station logged the Kite-4 relay.");
+    expect(store.readInvestigation(investigation.id)!.tombstones).toEqual([]);
+
+    clock = "2020-03-01T00:00:00.000Z";
+    store.tombstone(investigation.id, memo.artifactId, "artifact");
+    clock = "2020-03-02T00:00:00.000Z";
+    store.tombstone(investigation.id, log.claimIds[0]!, "claim");
+    const hidden = store.readInvestigation(investigation.id)!;
+    expect(hidden.tombstones).toEqual([
+      // The artifact's own claims and names are out of view with it; they are counted, not listed one by one.
+      { targetId: memo.artifactId, targetKind: "artifact", label: "Northline memo", recordedAt: "2020-03-01T00:00:00.000Z", hides: { claims: memo.claimIds.length, entities: memo.entityIds.length } },
+      { targetId: log.claimIds[0], targetKind: "claim", label: "Harbor Station logged the Kite-4 relay.", recordedAt: "2020-03-02T00:00:00.000Z", hides: { claims: 0, entities: 0 } },
+    ]);
+    expect(memo.claimIds.length).toBeGreaterThan(0);
+    // Before the tombstone was recorded there was nothing to list.
+    expect(store.readInvestigation(investigation.id, { recordedAt: "2020-02-01T00:00:00.000Z" })!.tombstones).toEqual([]);
+
+    store.restore(investigation.id, memo.artifactId);
+    const restored = store.readInvestigation(investigation.id)!;
+    expect(restored.tombstones.map((item) => item.targetId)).toEqual([log.claimIds[0]]);
+    expect(restored.artifacts.map((item) => item.id)).toContain(memo.artifactId);
+    expect(restored.claims.map((item) => item.id)).toEqual(expect.arrayContaining(memo.claimIds));
+    // A second tombstone on a restored record is listed again, with its own time.
+    clock = "2020-04-01T00:00:00.000Z";
+    store.tombstone(investigation.id, memo.artifactId, "artifact");
+    expect(store.readInvestigation(investigation.id)!.tombstones.find((item) => item.targetId === memo.artifactId)?.recordedAt).toBe("2020-04-01T00:00:00.000Z");
+  });
+
   test("tombstoning an artifact hides what was read from it, and a re-drop of the same bytes files no second copy", () => {
     const store = tempStore();
     const investigation = store.openInvestigation("Withdrawn source");

@@ -42,4 +42,5 @@ export type {
   Relationship,
   SearchHit,
   StoredEvent,
+  Tombstone,
 } from "./types.js";
