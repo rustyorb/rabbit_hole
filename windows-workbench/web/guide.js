@@ -11,7 +11,7 @@ const remember=(key,value)=>{try{if(value===undefined)return localStorage.getIte
 // rabbit says there on the walkthrough (places without it are only reachable by a question).
 const spots={
   home:state=>[
-    {id:'start-box',sel:'#starting-point',label:'The starting point box: type a question, a link or a name here to begin a new investigation',tour:'This is the top of the hole. Type a question, paste a link, or drop a name, then press Start investigation.'},
+    {id:'start-box',sel:'#starting-point',inside:true,label:'The starting point box: type a question, a link or a name here to begin a new investigation',tour:'This is the top of the hole. Type a question, paste a link, or drop a name, then press Start investigation.'},
     {id:'add-files',sel:'[data-action="start-files"]',label:'Add files instead: begin an investigation from files on this computer',tour:'Already holding something? Add files here instead. I keep every original exactly as it arrived.'},
     {id:'trail',sel:'.flow-guide',label:'The four steps every investigation follows',tour:'Every investigation runs the same trail: collect sources, follow leads, examine what turned up, pick it up later.'},
     {id:'investigations',sel:'.investigation-cards',label:'The list of investigations already started; clicking one opens it',tour:'Everything you have started lives down here. Click one to drop back in where you left off.'},
@@ -46,7 +46,7 @@ export function initGuide(getState){
   // Straight after the skip link, so "Ask the rabbit" is the second stop for the Tab key.
   document.querySelector('.skip-link').after(root);
   const ring=root.querySelector('.guide-ring'),unit=root.querySelector('.guide-unit'),bunny=unit.querySelector('img'),card=unit.querySelector('.guide-card');
-  let mode='logo',target=null,pos=null,flight=null,arc=null,idle=null,serial=0,steps=[],step=0,log=[],waiting=false,byeTimer=0,route=location.hash;
+  let mode='logo',target=null,stance=null,pos=null,flight=null,arc=null,idle=null,serial=0,steps=[],step=0,log=[],waiting=false,byeTimer=0,route=location.hash;
 
   const screen=()=>getState().page==='home'?'home':'investigation';
   const here=()=>spots[screen()](getState());
@@ -60,20 +60,20 @@ export function initGuide(getState){
   // He stands at the right end of the thing, the card hanging to his left, because the page's
   // headings and labels start on the left. Near the left edge, where that card would not fit,
   // he stands at the left end with the card to his right.
+  // Which of those he chose is kept in `stance` until he hops again or the window is resized, so
+  // scrolling carries him along with the thing instead of making him choose again and jump.
   function place(){
     const w=unit.offsetWidth,h=unit.offsetHeight,vw=document.documentElement.clientWidth,vh=innerHeight,el=find(target);
-    if(!el)return {x:Math.max(EDGE,vw-w-24),y:Math.max(EDGE,vh-h-24),s:1,right:false};
-    const r=el.getBoundingClientRect(),reach=w-BUNNY_W-INSET*2,far=Math.min(r.right-BUNNY_W-INSET,vw-EDGE-BUNNY_W-INSET*2);
-    let right=far-reach>=EDGE,x=right?far:Math.min(Math.max(r.left-INSET,EDGE),Math.max(EDGE,vw-w-EDGE)),y=r.bottom+8;
-    if(y+h>vh-EDGE){
-      const above=r.top-8-h;
-      if(above>=EDGE)y=above;
-      else{
-        y=Math.max(EDGE,vh-h-EDGE);
-        if(r.right+12+w<=vw){x=r.right+12;right=false;}else if(r.left-12-w>=0){x=r.left-12-w;right=false;}
-      }
-    }
-    return {x,y,s:1,right};
+    if(!el){stance=null;return {x:Math.max(EDGE,vw-w-24),y:Math.max(EDGE,vh-h-24),s:1,right:false};}
+    const r=el.getBoundingClientRect(),reach=w-BUNNY_W-INSET*2,far=Math.min(r.right-BUNNY_W-INSET,vw-EDGE-BUNNY_W-INSET*2),low=Math.max(EDGE,vh-h-EDGE);
+    // A big empty box (`inside` in the table) holds his card itself: he sits on its top edge at the
+    // right, so nothing around the box is covered.
+    if(!stance)stance=target.inside&&r.width>=w+20&&r.height>=h-BUNNY_H+32&&far-28-reach>=EDGE?'inside':r.bottom+8+h<=vh-EDGE?'below':r.top-8-h>=EDGE?'above':r.right+12+w<=vw?'right-of':r.left-12-w>=0?'left-of':'over';
+    const right=stance==='inside'||stance!=='right-of'&&stance!=='left-of'&&far-reach>=EDGE;
+    const x=stance==='inside'?far-28:stance==='right-of'?r.right+12:stance==='left-of'?r.left-12-w:right?far:Math.min(Math.max(r.left-INSET,EDGE),Math.max(EDGE,vw-w-EDGE));
+    const y=stance==='inside'?r.top-BUNNY_H+22:stance==='below'?r.bottom+8:stance==='above'?r.top-8-h:low;
+    // Held inside the window, so his card and its buttons stay in reach when the thing scrolls away.
+    return {x,y:Math.min(Math.max(y,EDGE),low),s:1,right};
   }
   // Moves the unit. A place that says nothing about the side (the logo) leaves the card where it hung.
   function put(p){
@@ -131,8 +131,14 @@ export function initGuide(getState){
       if(mine!==serial)return;
       card.innerHTML=html;target=spot;
       const el=find(target);
-      if(el){const r=el.getBoundingClientRect();if(r.top<70||r.bottom>innerHeight-70)el.scrollIntoView({block:'center',behavior:'instant'});}
-      hop(place(),()=>{if(mine!==serial)return;card.classList.add('open');sync();then?.();});
+      if(el){
+        let r=el.getBoundingClientRect();if(r.top<70||r.bottom>innerHeight-70){el.scrollIntoView({block:'center',behavior:'instant'});r=el.getBoundingClientRect();}
+        // No room under it or over it: scroll the page until he fits underneath, when the page has
+        // that much left, so he does not have to stand on top of whatever is next to it.
+        const h=unit.offsetHeight,need=Math.ceil(r.bottom+8+h-(innerHeight-EDGE))+1,page=document.scrollingElement;
+        if(!target.inside&&need>1&&r.top-8-h<EDGE&&page.scrollHeight-page.scrollTop-page.clientHeight>=need)scrollBy({top:need,behavior:'instant'});
+      }
+      stance=null;hop(place(),()=>{if(mine!==serial)return;card.classList.add('open');sync();then?.();});
     },still()?0:110);
   }
   function leave(){
@@ -145,9 +151,15 @@ export function initGuide(getState){
   function goHome(){
     if(!out())return;
     ++serial;clearTimeout(byeTimer);stopThinking();
-    const returnFocus=root.contains(document.activeElement);
+    // "Ask the rabbit" shows only while it has focus, so focus goes back to it for someone on the
+    // keyboard and is simply dropped for someone on the mouse, who would see it sit on the wordmark.
+    const held=root.contains(document.activeElement);
     mode='logo';target=null;card.classList.remove('open');ring.hidden=true;
-    const settle=()=>{unit.hidden=true;document.body.classList.remove('guide-out');if(returnFocus)root.querySelector('.guide-call').focus({preventScroll:true});};
+    const settle=()=>{
+      unit.hidden=true;document.body.classList.remove('guide-out');
+      if(held&&keys)root.querySelector('.guide-call').focus({preventScroll:true});
+      else if(root.contains(document.activeElement))document.activeElement.blur();
+    };
     const end=logoPlace();
     if(end)hop(end,settle);else settle();
   }
@@ -220,9 +232,10 @@ export function initGuide(getState){
   },true);
   root.addEventListener('submit',e=>{e.preventDefault();const input=e.target.elements.question;const question=input.value;input.value='';ask(question);});
   root.addEventListener('keydown',e=>{if(e.key==='Escape'&&out()){e.stopPropagation();goHome();}});
+  let keys=false;addEventListener('keydown',()=>{keys=true;},true);addEventListener('pointerdown',()=>{keys=false;},true);
   let queued=false;const later=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;sync();});};
-  addEventListener('scroll',later,{passive:true,capture:true});addEventListener('resize',later);
+  addEventListener('scroll',later,{passive:true,capture:true});addEventListener('resize',()=>{stance=null;later();});
   new MutationObserver(later).observe(document.querySelector('#app'),{childList:true,subtree:true});
   // A first visit gets one offer of the walkthrough, once the home screen has settled.
-  setTimeout(()=>{if(!remember('rh-guide-met')&&getState().page==='home'&&!document.querySelector('dialog[open]')&&logo())offer();},1400);
+  setTimeout(()=>{if(!out()&&!remember('rh-guide-met')&&getState().page==='home'&&!document.querySelector('dialog[open]')&&logo())offer();},1400);
 }
