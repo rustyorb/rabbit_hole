@@ -2,6 +2,7 @@ import {api,esc,icon,button,badge,date,label,short,toast,empty,jsonView} from '.
 import {graph} from './graph.js';
 import * as views from './views.js';
 import * as journey from './journey.js';
+import {initGuide} from './guide.js';
 
 const app=document.querySelector('#app'), dialog=document.querySelector('#dialog');
 const state={iid:localStorage.getItem('rh-investigation'),page:'home',view:'graph',records:[],history:[],conflicts:[],suggested:null,summaries:{},selected:null,query:'',filter:'',claimQuery:'',claimStatus:'',claimSource:'',claimLimit:200,conflictLimit:50,timelineLimit:200,timelineYear:'',dossierLimit:300,retired:[],pulse:0,showArchived:false,graphLimit:120,snapshot:null,focusId:undefined};
@@ -558,4 +559,5 @@ setInterval(async()=>{
   }catch(error){if(!offline)toast(error.offline?error.message:'Could not refresh live operations: '+error.message,true);offline=!!error.offline;}finally{refreshing=false;}
 },2500);
 
+initGuide(()=>state);
 bootstrap().catch(error=>{app.innerHTML=`<div class="startup-error"><h1>Could not open the evidence store.</h1><p>${esc(error.message)}</p><button onclick="location.reload()">Try again</button></div>`;});

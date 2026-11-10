@@ -60,9 +60,14 @@ def start_server():
     raise RuntimeError("The workbench did not start.")
 
 
+# The rabbit guide offers a walkthrough on a first visit. These pictures show the screens, so it has been met.
+MET_THE_RABBIT = "try { localStorage.setItem('rh-guide-met', '1') } catch (e) {}"
+
+
 def record_run(browser):
     """The recorded flow: a question, two real pages, the claims, the graph, the dates."""
     context = browser.new_context(viewport={"width": 1280, "height": 800})
+    context.add_init_script(MET_THE_RABBIT)
     page = context.new_page()
     pause = page.wait_for_timeout
     # Chrome's own screencast: a frame each time the page repaints, with its timestamp.
@@ -127,6 +132,7 @@ def save(image_bytes_path, name, quality=86):
 
 def stills(browser, investigation, demo):
     context = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=1.5)
+    context.add_init_script(MET_THE_RABBIT)
     page = context.new_page()
     temp = RUN / "still.png"
 
@@ -163,6 +169,7 @@ def named_node(page):
 
 def phone_shot(browser, demo, temp):
     phone = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, is_mobile=True, has_touch=True)
+    phone.add_init_script(MET_THE_RABBIT)
     page = phone.new_page()
     page.goto(f"{BASE}/#/{demo}/overview")
     page.wait_for_selector(".overview-main")

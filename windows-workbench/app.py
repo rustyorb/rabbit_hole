@@ -16,6 +16,7 @@ from pathlib import Path
 from rabbit.conflicts import find as find_conflicts, suggested as suggested_conflicts
 from rabbit.engine import Engine
 from rabbit.exporting import archive, dossier, restore
+from rabbit.guide import answer as guide_answer
 from rabbit.intake import Intake
 from rabbit.providers import PROVIDERS, SEARCH_PROVIDERS, Provider, check_key_env, search_web, semantic_search
 from rabbit.sample import seed
@@ -124,6 +125,8 @@ class Application:
             catalogs[provider] = {"base_url": settings["base_url"].rstrip("/"), "models": result["models"], "fetched_at": now()}
             store.save_settings({"model_catalogs": catalogs})
             return result
+        if path == "/api/guide":
+            return guide_answer(store, body)
         if path == "/api/search-test":
             # One query through the connection as it stands in the form; nothing is saved by a test.
             settings = store.runtime_settings()

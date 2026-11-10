@@ -68,6 +68,15 @@ Every investigation opens on an **Overview** with its source material and a next
 
 Every screen has its own address, so Back, Forward, reload, and a pasted link return to the same view. **Ctrl+K / Command+K** opens global search. Graph nodes support keyboard selection, dragging, pan, and zoom. The details panel opens when a source, claim, or node is selected, and the selection persists across graph, evidence, timeline, and geographic views.
 
+### The rabbit guide
+
+The bunny in the wordmark is also the guide. On a first visit it hops out and offers a walkthrough; after that, click it on any screen. It jumps down into a small dialogue, stands beside the control it is talking about with that control outlined, and hops back into the logo when you click it again, press Escape, or finish. While it is out, the wordmark keeps the gap it left.
+
+- **Show me around** is a fixed tour of the screen you are on and needs no model.
+- **Questions** ("where do my PDFs go?", "what should I do next?") go to the connected model in one call per question. The page sends the model the controls it can see and the model may name one of them; a place that is not on that list is discarded, so the rabbit never points at something that is not there. With no model connected it says so and points at Settings.
+- It helps with the app, not the subject: it sends the investigation's title and record counts, never source text, and it states no findings.
+- With reduced motion set, it moves without the hop. From the keyboard, **Ask the rabbit** is the stop after the skip link.
+
 ## Visual identity and branding kit
 
 The user-approved identity is locked in: the finished bunny wordmark, black and warm-white surfaces, the original SVG orange `#F15A24`, and locally served Outfit typography. The app uses the supplied `Asset 3dark.svg` and the original bunny as its favicon. Edition 03 includes byte-identical copies of the supplied dark SVG and PNG. All source vector paths are preserved; the earlier placeholder is retired.
@@ -191,6 +200,7 @@ python -X utf8 -m compileall -q app.py rabbit
 node --check web/app.js
 node --check web/journey.js
 node --check web/views.js
+node --check web/guide.js
 ```
 
 The regression suite covers original hashes, deduplication, exact anchors, PDF page locations, Office XML, linked transcripts, immutable evidence, re-extraction, transactional rollback, history/snapshots, search, archive integrity and reference remapping, recursive depth/request budgets, retrieval failures, pause/resume/restart, monitoring changes and reversions, six provider protocols, profile persistence, encrypted credential storage, independent Tribunal contexts, semantic embedding reuse, conflict candidates, home-screen summaries, watch suspension for archived investigations, and local HTTP behavior.
