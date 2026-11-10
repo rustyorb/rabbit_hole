@@ -4,6 +4,7 @@ import json
 import re
 import zipfile
 
+from . import conflicts
 from .store import now
 
 
@@ -26,6 +27,15 @@ def dossier(store, investigation_id):
         anchor = c.get("anchor", {})
         lines += [f"- **{c['status']}** — {c['statement']}",
                   f"  Source `{c['artifact_id']}`, page {anchor.get('page')}, line {anchor.get('line')}; {c.get('rationale', '')}"]
+    found = conflicts.find(records)
+    if found:
+        titles = {a["id"]: a["title"] for a in groups.get("artifact", [])}
+        lines += ["", "## Possible conflicts between sources", "",
+                  f"{conflicts.RULE}. These are candidates to read side by side, not a finding about which source is right.", ""]
+        for pair in found:
+            lines += [f"- {titles.get(pair['artifacts'][0], pair['artifacts'][0])}: {pair['statements'][0]}",
+                      f"  {titles.get(pair['artifacts'][1], pair['artifacts'][1])}: {pair['statements'][1]}",
+                      "  Differs: " + "; ".join(f"{d['a']} / {d['b']}" for d in pair["differences"])]
     lines += ["", "## Entities and identity candidates", ""]
     lines += [f"- {e['name']} — {e.get('entity_type', 'unclassified')}; {e['status']}" for e in groups.get("entity", [])]
     lines += ["", "## Timeline (source date mentions)", ""]

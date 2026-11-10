@@ -4,9 +4,22 @@ import * as views from './views.js';
 import * as journey from './journey.js';
 
 const app=document.querySelector('#app'), dialog=document.querySelector('#dialog');
-const state={iid:localStorage.getItem('rh-investigation'),page:'home',view:'graph',records:[],history:[],selected:null,query:'',filter:'',graphLimit:120,snapshot:null,focusId:undefined};
-let graphControl,selectedRecord,selectionSerial=0,refreshing=false,sourceAnchor=null;
+const state={iid:localStorage.getItem('rh-investigation'),page:'home',view:'graph',records:[],history:[],conflicts:[],summaries:{},selected:null,query:'',filter:'',claimQuery:'',claimStatus:'',claimSource:'',claimLimit:200,showArchived:false,graphLimit:120,snapshot:null,focusId:undefined};
+let graphControl,selectedRecord,selectionSerial=0,refreshing=false,sourceAnchor=null,shownRoute=null;
 const types={graph:'graph',evidence:'file',timeline:'timeline',map:'map',dossier:'file'};
+// Every screen has an address, so Back, Forward, reload and a pasted link all land where the reader was.
+const routes={overview:['overview'],add:['drop'],sources:['weave','evidence'],connections:['weave','graph'],timeline:['weave','timeline'],map:['weave','map'],dossier:['weave','dossier'],research:['burrow'],challenge:['tribunal'],notes:['echo'],watch:['frontier'],next:['continue']};
+const routeFor=()=>state.page==='home'||!state.iid?'#/':`#/${state.iid}/${Object.keys(routes).find(k=>routes[k][0]===state.page&&(!routes[k][1]||routes[k][1]===state.view))||'overview'}`;
+const readRoute=()=>{const m=location.hash.match(/^#\/([a-f0-9]+)\/([a-z]+)$/);return m&&routes[m[2]]?{iid:m[1],page:routes[m[2]][0],view:routes[m[2]][1]}:null;};
+function settleRoute(){
+  const next=routeFor(),moved=next!==shownRoute;
+  if(moved&&(location.hash||'#/')!==next)history[shownRoute===null?'replaceState':'pushState'](null,'',next);
+  document.title=state.page==='home'?'RABBIT//HOLE · Investigation workbench':`${state.investigation?.title||'Investigation'} · RABBIT//HOLE`;
+  if(moved&&shownRoute!==null)window.scrollTo(0,0);
+  shownRoute=next;
+}
+// Rendering replaces the page, which would drop keyboard focus onto nothing. Remember the control that was used and give it focus back.
+const focusKey=()=>{const el=document.activeElement;if(!el||!app.contains(el))return null;const group=el.closest('nav,[role=tablist]')?.className.split(' ')[0];for(const k of ['nav','view','action'])if(el.dataset[k])return `${group?'.'+group+' ':''}[data-${k}="${el.dataset[k]}"]`;return null;};
 const field=(name,title,type='text',value='',extra='')=>`<label>${esc(title)}<input name="${name}" type="${type}" value="${esc(value)}" ${extra}></label>`;
 const area=(name,title,value='',extra='')=>`<label>${esc(title)}<textarea name="${name}" ${extra}>${esc(value)}</textarea></label>`;
 const selectField=(name,title,choices,value)=>`<label>${esc(title)}<select name="${name}">${choices.map(([v,t])=>`<option value="${esc(v)}" ${v===value?'selected':''}>${esc(t)}</option>`).join('')}</select></label>`;
@@ -29,33 +42,53 @@ function modal(title,html,onSubmit,submit='Save',wide=false) {
 dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close();});
 
 async function bootstrap() {
-  const data=await api('/api/bootstrap');state.investigations=data.investigations;state.settings=data.settings;state.providers=data.providers;state.savedCredentials=data.saved_credentials;
-  if(!state.investigations.some(i=>i.id===state.iid))state.iid=state.investigations[0]?.id;
+  const data=await api('/api/bootstrap');state.investigations=data.investigations;state.summaries=data.summaries||{};state.settings=data.settings;state.providers=data.providers;state.savedCredentials=data.saved_credentials;
+  const route=shownRoute===null?readRoute():null;
+  if(route&&state.investigations.some(i=>i.id===route.iid)){state.iid=route.iid;state.page=route.page;if(route.view)state.view=route.view;}
+  if(!state.investigations.some(i=>i.id===state.iid))state.iid=(state.investigations.find(i=>i.status!=='archived')||state.investigations[0])?.id;
   if(state.iid)await load();else render();
 }
 async function load() {
   if(!state.iid)return;
   const data=await api(`/api/investigations/${state.iid}${state.snapshot?'?before='+encodeURIComponent(state.snapshot):''}`);
-  state.investigation=data.investigation;state.records=data.records;state.history=data.history;
+  state.investigation=data.investigation;state.records=data.records;state.history=data.history;state.conflicts=data.conflicts||[];
   localStorage.setItem('rh-investigation',state.iid);
-  if(!state.selected || !state.records.some(r=>r.id===state.selected))state.selected=state.records.find(r=>r.kind==='artifact')?.id;
+  if(state.loaded!==state.iid){state.loaded=state.iid;state.claimQuery='';state.claimStatus='';state.claimSource='';state.claimLimit=200;}
+  if(state.selected&&!state.records.some(r=>r.id===state.selected))state.selected=null;
   if(state.focusId && !state.records.some(r=>r.id===state.focusId))state.focusId=undefined;
   if(state.focusId===undefined)state.focusId=state.records.find(r=>r.id===state.selected&&['artifact','entity','hypothesis'].includes(r.kind))?.id||state.records.find(r=>r.kind==='artifact')?.id;
   render();if(state.selected)await selectRecord(state.selected);
 }
 function render() {
   graphControl=null;
+  const focused=focusKey(),refocus=()=>{if(focused)app.querySelector(focused)?.focus({preventScroll:true});};
   if(state.page==='home'){
-    app.innerHTML=journey.homeView(state.investigations||[]);
-    wireHome();
+    app.innerHTML=journey.homeView(state);
+    wireHome();settleRoute();refocus();
     return;
   }
   const title=state.investigation?.title||'New investigation';
   const description=state.investigation?.example?'Fictional example · explore how evidence connects.':state.investigation?.description||'Your question, sources, and findings — in one place.';
   const showViews=state.page==='weave';
-  app.innerHTML=`${journey.header()}<div class="case-shell" data-page="${state.page}"><button class="back-link" data-action="home">${icon('arrow')}All investigations</button><header class="case-heading"><div><h1>${esc(title)}</h1><p>${esc(description)}</p></div><div class="case-actions">${button('export','Export','download')}${button('drop','Add sources','plus','primary')}</div></header>${journey.caseNavigation(state)}${state.snapshot?`<div class="snapshot-banner">Historical snapshot · ${date(state.snapshot)} ${button('live','Return to live workspace')}</div>`:''}${showViews?`<div class="view-tabs" role="tablist" aria-label="Investigation views">${Object.entries(types).map(([id,ico])=>`<button role="tab" aria-selected="${state.view===id}" data-view="${id}" class="${state.view===id?'active':''}">${icon(ico)}${id==='evidence'?'Sources':id[0].toUpperCase()+id.slice(1)}</button>`).join('')}</div>`:''}<div class="workbench"><main id="workspace" tabindex="-1"><div id="workspace-content"></div></main><aside class="inspector"><div class="panel-heading"><h2>Source & finding details</h2><button data-action="clear-selection" class="icon-button" aria-label="Clear selection">${icon('close')}</button></div><div id="inspector-content">${views.inspector(null,state.records)}</div><div class="inspector-footer"></div></aside></div><section class="activity-panel"><div class="panel-heading"><div class="panel-title"><h2>Recent activity</h2></div>${button('history','View history','clock')}</div><div id="activity-content">${views.ledger(state.records,state.history,3)}</div></section><footer class="case-footer"><div class="workspace-meta"></div><span>Stored on this computer</span></footer></div>`;
+  app.innerHTML=`${journey.header()}<div class="case-shell" data-page="${state.page}"><button class="back-link" data-action="home">${icon('arrow')}All investigations</button><header class="case-heading"><div><h1>${esc(title)}</h1><p>${esc(description)}</p></div><div class="case-actions">${button('details','Edit details','note')}${button('export','Export','download')}${button('drop','Add sources','plus','primary')}</div></header>${journey.caseNavigation(state)}${state.snapshot?`<div class="snapshot-banner">Historical snapshot · ${date(state.snapshot)} ${button('live','Return to live workspace')}</div>`:''}${showViews?`<div class="view-tabs" role="tablist" aria-label="Investigation views">${Object.entries(types).map(([id,ico])=>`<button role="tab" aria-selected="${state.view===id}" data-view="${id}" class="${state.view===id?'active':''}">${icon(ico)}${id==='evidence'?'Sources':id[0].toUpperCase()+id.slice(1)}</button>`).join('')}</div>`:''}<div class="workbench${state.selected?' has-selection':''}"><main id="workspace" tabindex="-1"><div id="workspace-content"></div></main><aside class="inspector"><div class="panel-heading"><h2>Source & finding details</h2><button data-action="clear-selection" class="icon-button" aria-label="Clear selection">${icon('close')}</button></div><div id="inspector-content">${views.inspector(null,state.records)}</div><div class="inspector-footer"></div></aside></div><section class="activity-panel"><div class="panel-heading"><div class="panel-title"><h2>Recent activity</h2></div>${button('history','View history','clock')}</div><div id="activity-content">${views.ledger(state.records,state.history,3)}</div></section><footer class="case-footer"><div class="workspace-meta"></div><span>Stored on this computer</span></footer></div>`;
   renderWorkspace();
-  updateCounts();
+  updateCounts();settleRoute();refocus();
+}
+// The details panel takes a third of the width, so it only opens once something has been chosen.
+function showDetails(open){
+  const bench=document.querySelector('.workbench');if(!bench||bench.classList.contains('has-selection')===open)return;
+  bench.classList.toggle('has-selection',open);
+  if(state.page==='weave'&&state.view==='graph')drawGraph();
+}
+function drawClaims(){
+  const list=document.querySelector('#claim-list');if(!list)return;
+  list.innerHTML=views.claimRows(state.records,state);
+  list.querySelectorAll('[data-select]').forEach(el=>el.classList.toggle('selected',el.dataset.select===state.selected));
+}
+function wireClaims(){
+  if(!document.querySelector('#claim-search'))return;
+  const bind=(id,key,event)=>{document.querySelector(id)[event]=e=>{state[key]=e.target.value;state.claimLimit=200;drawClaims();};};
+  bind('#claim-search','claimQuery','oninput');bind('#claim-status','claimStatus','onchange');bind('#claim-source','claimSource','onchange');
 }
 function updateCounts(){
   const target=document.querySelector('.workspace-meta');if(!target)return;
@@ -77,7 +110,7 @@ function renderWorkspace() {
     drawGraph();
     document.querySelector('#graph-search').oninput=e=>{state.query=e.target.value;drawGraph();};
     document.querySelector('#node-filter').onchange=e=>{state.filter=e.target.value;drawGraph();};
-  }else if(state.view==='evidence')target.innerHTML=(state.records.some(r=>r.kind==='artifact')?journey.sourceNextStep():'')+views.evidenceView(state.records);
+  }else if(state.view==='evidence'){target.innerHTML=(state.records.some(r=>r.kind==='artifact')?journey.sourceNextStep():'')+views.evidenceView(state.records,state);wireClaims();}
   else if(state.view==='timeline')target.innerHTML=views.timelineView(state.records);
   else if(state.view==='map')target.innerHTML=views.mapView(state.records);
   else if(state.view==='dossier'){
@@ -101,6 +134,7 @@ async function selectRecord(id) {
     state.selected=id;selectedRecord=record;
     document.querySelector('#inspector-content').innerHTML=views.inspector(record,state.records);
     document.querySelector('.inspector-footer').innerHTML=button('investigate-selected','Investigate this','arrow','accent');
+    showDetails(true);
     graphControl?.select(id);
     document.querySelectorAll('[data-select]').forEach(el=>el.classList.toggle('selected',el.dataset.select===id));
   }catch(error){toast(error.message,true);}
@@ -219,7 +253,19 @@ const actions={
   'more-nodes':()=>{state.graphLimit+=120;drawGraph();},
   'full-graph':()=>{state.focusId=null;drawGraph();},
   neighborhood:()=>{state.focusId=state.selected;state.page='weave';state.view='graph';render();selectRecord(state.selected);},
-  'clear-selection':()=>{state.selected=null;selectedRecord=null;document.querySelector('#inspector-content').innerHTML=views.inspector(null,state.records);document.querySelector('.inspector-footer').innerHTML='';graphControl?.select(null);},
+  'clear-selection':()=>{state.selected=null;selectedRecord=null;document.querySelector('#inspector-content').innerHTML=views.inspector(null,state.records);document.querySelector('.inspector-footer').innerHTML='';document.querySelectorAll('[data-select].selected').forEach(el=>el.classList.remove('selected'));showDetails(false);graphControl?.select(null);},
+  'toggle-archived':()=>{state.showArchived=!state.showArchived;render();},
+  'more-claims':()=>{state.claimLimit+=200;drawClaims();},
+  'review-conflicts':async()=>{await navigate('weave','evidence');document.querySelector('#conflicts')?.scrollIntoView({block:'start'});},
+  details:()=>{
+    const i=state.investigation;
+    modal('Investigation details',field('title','Title','text',i.title,'required')+area('description','Central question or context',i.description||'','rows="3"')+`<label class="check-row"><input type="checkbox" name="archived" ${i.status==='archived'?'checked':''}><span>Archive this investigation</span></label><p class="help">An archived investigation leaves the home screen and its watches stop checking. Nothing is deleted. To bring it back, show the archived list on the home screen, open it, and clear this box.</p>`,async f=>{
+      const archived=f.get('archived')==='on';
+      await api(`/api/records/${i.id}`,{title:f.get('title'),description:f.get('description'),status:archived?'archived':'active'});
+      if(archived&&i.status!=='archived')state.page='home';
+      await bootstrap();toast(archived&&i.status!=='archived'?'Investigation archived.':'Details saved.');
+    },'Save details');
+  },
   'investigate-selected':()=>researchDialog(`Investigate ${label(selectedRecord)}: trace its sources, test alternatives, and identify the next evidence needed.`),
   'read-source':()=>{
     const r=selectedRecord;let content=esc(r.text||'No extracted text. Download the original or add a transcript.');
@@ -294,6 +340,17 @@ document.addEventListener('keydown',e=>{
   if(e.key==='Enter'&&e.target.matches('tr[data-select],g[data-select]'))selectRecord(e.target.dataset.select);
 });
 
+window.addEventListener('popstate',async()=>{
+  if(dialog.open)dialog.close();
+  const route=readRoute();
+  if(!route||!state.investigations?.some(i=>i.id===route.iid)){state.page='home';render();return;}
+  state.page=route.page;if(route.view)state.view=route.view;
+  try{
+    if(route.iid===state.iid){render();if(state.selected)await selectRecord(state.selected);}
+    else{state.iid=route.iid;state.selected=null;state.focusId=undefined;state.query='';state.snapshot=null;await load();}
+  }catch(error){toast(error.message,true);}
+});
+
 let resizeTimer;
 window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(drawGraph,120);});
 
@@ -301,7 +358,7 @@ setInterval(async()=>{
   if(refreshing||!state.iid||state.snapshot||dialog.open||state.page==='home')return;
   const active=state.records.some(r=>(r.kind==='operation'&&['queued','running'].includes(r.status))||(r.kind==='watch'&&r.enabled));
   if(!active)return;refreshing=true;
-  try{const data=await api(`/api/investigations/${state.iid}`);const changed=JSON.stringify(data.records)!==JSON.stringify(state.records);state.records=data.records;state.history=data.history;if(changed){updateCounts();document.querySelector('#activity-content').innerHTML=views.ledger(state.records,state.history,3);if(['overview','burrow','frontier'].includes(state.page))renderWorkspace();else if(state.page==='weave'&&state.view==='graph')drawGraph();if(state.selected)await selectRecord(state.selected);}}
+  try{const data=await api(`/api/investigations/${state.iid}`);const changed=JSON.stringify(data.records)!==JSON.stringify(state.records);state.records=data.records;state.history=data.history;state.conflicts=data.conflicts||[];if(changed){updateCounts();document.querySelector('#activity-content').innerHTML=views.ledger(state.records,state.history,3);if(['overview','burrow','frontier'].includes(state.page))renderWorkspace();else if(state.page==='weave'&&state.view==='graph')drawGraph();if(state.selected)await selectRecord(state.selected);}}
   catch(error){toast('Could not refresh live operations: '+error.message,true);}finally{refreshing=false;}
 },2500);
 

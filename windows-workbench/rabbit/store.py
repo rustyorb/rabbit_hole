@@ -138,6 +138,17 @@ class Store:
         with self.connect() as db:
             return [self.decode(row) for row in db.execute(query + " ORDER BY created_at,id", args)]
 
+    def summaries(self):
+        """Per investigation: how many records of each kind it holds and when it last changed."""
+        result = {}
+        with self.connect() as db:
+            for row in db.execute("SELECT investigation_id,kind,COUNT(*) AS n,MAX(updated_at) AS latest FROM records "
+                                  "WHERE investigation_id!='' GROUP BY investigation_id,kind"):
+                entry = result.setdefault(row["investigation_id"], {"counts": {}, "last_activity": ""})
+                entry["counts"][row["kind"]] = row["n"]
+                entry["last_activity"] = max(entry["last_activity"], row["latest"])
+        return result
+
     def history(self, investigation_id=None, limit=300):
         with self.connect() as db:
             where, args = ("WHERE investigation_id=?", [investigation_id]) if investigation_id else ("", [])

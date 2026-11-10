@@ -49,9 +49,9 @@ python -X utf8 app.py --no-example
 
 ## Start with a question, a link, or a file
 
-The app opens on **What pulled you in?** Enter a question and choose **Start investigation**, paste a single webpage URL to retrieve it into a new investigation, or choose **Add files instead**. Existing investigations appear under **Pick up the trail**.
+The app opens on **What pulled you in?** Enter a question and choose **Start investigation**, paste a single webpage URL to retrieve it into a new investigation, or choose **Add files instead**. Existing investigations appear under **Pick up the trail**; each card says what the investigation holds and when it last changed.
 
-Every investigation opens on an **Overview** with its source material and a next action that reflects the actual research state. The four-step rail explains the path:
+Every investigation opens on an **Overview** with its source material and a next action that reflects the actual research state. The four-step rail shows the path and what the investigation already holds at each step:
 
 1. **Collect sources.** Add files, folders, pasted text, or URLs. Open a source to see its passage, provenance, and preserved original. On mobile, opening a source from the overview or research results takes you directly to its details.
 2. **Follow leads.** Choose **Start research**, enter the question and starting URLs or search, then follow progress under **Research**. Request and link-depth settings remain available. Completed runs expose **Read findings**, titled source links, and every recorded research step.
@@ -60,7 +60,11 @@ Every investigation opens on an **Overview** with its source material and a next
 
 ![Investigation overview with source material and next actions](docs/overview.jpg)
 
-**Ctrl+K / Command+K** opens global search. Graph nodes support keyboard selection, dragging, pan, and zoom. Selection persists across graph, evidence, timeline, and geographic views.
+**Sources** lists every claim with its source and filters for words, classification, and source. When the same sentence appears in two sources with a different number or date, both passages appear side by side under **Where sources disagree**, the Overview says so, and the dossier lists them.
+
+**Edit details** renames an investigation or archives it. An archived investigation leaves the home screen and its watches stop checking; nothing is deleted, and **Show archived investigations** on the home screen brings it back.
+
+Every screen has its own address, so Back, Forward, reload, and a pasted link return to the same view. **Ctrl+K / Command+K** opens global search. Graph nodes support keyboard selection, dragging, pan, and zoom. The details panel opens when a source, claim, or node is selected, and the selection persists across graph, evidence, timeline, and geographic views.
 
 ## Visual identity and branding kit
 
@@ -145,6 +149,7 @@ flowchart LR
 - Reclassification preserves the previous assessment. Source originals cannot be overwritten through the editing API; corrections and transcripts become linked records.
 - **Extract again** creates a linked text derivative from the preserved original. Previous findings remain in the history and evidence collection; improved extraction never rewrites original bytes.
 - Model analyses remain operation outputs. Model agreement is not promoted to independent corroboration.
+- A conflict candidate is derived from the text alone: the same sentence in two different sources, differing in a number or date. When a sentence holds several numbers, at least one must agree, so the next row of a series is not reported. It points at the pair; it does not decide which source is right.
 
 ## Storage and portability
 
@@ -155,6 +160,7 @@ rabbit_hole/
 ├── rabbit/
 │   ├── store.py               SQLite records, FTS5, history, transactions
 │   ├── intake.py              Preservation, extraction, exact anchors
+│   ├── conflicts.py           Conflict candidates derived from claim text
 │   ├── providers.py           Six named providers + custom connection
 │   ├── credentials.py         Windows account-bound credential storage
 │   ├── engine.py              Research, Tribunal, scheduler, checkpoints
@@ -179,7 +185,7 @@ node --check web/journey.js
 node --check web/views.js
 ```
 
-The regression suite covers original hashes, deduplication, exact anchors, PDF page locations, Office XML, linked transcripts, immutable evidence, re-extraction, transactional rollback, history/snapshots, search, archive integrity and reference remapping, recursive depth/request budgets, retrieval failures, pause/resume/restart, monitoring changes and reversions, six provider protocols, profile persistence, encrypted credential storage, independent Tribunal contexts, semantic embedding reuse, and local HTTP behavior.
+The regression suite covers original hashes, deduplication, exact anchors, PDF page locations, Office XML, linked transcripts, immutable evidence, re-extraction, transactional rollback, history/snapshots, search, archive integrity and reference remapping, recursive depth/request budgets, retrieval failures, pause/resume/restart, monitoring changes and reversions, six provider protocols, profile persistence, encrypted credential storage, independent Tribunal contexts, semantic embedding reuse, conflict candidates, home-screen summaries, watch suspension for archived investigations, and local HTTP behavior.
 
 Provider protocol tests use a controlled local HTTP fixture. **Real paid-provider inference, model quality, live embedding models, and a production SearXNG connection have not been verified.** The backend and model-picker results are recorded in [docs/VALIDATION.md](docs/VALIDATION.md). The new flow, live source-retrieval walkthrough, mobile checks, and concept comparison are recorded in [docs/REDESIGN-VALIDATION.md](docs/REDESIGN-VALIDATION.md).
 

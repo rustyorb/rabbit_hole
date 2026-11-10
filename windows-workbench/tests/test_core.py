@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app import Application, make_handler
+from rabbit.conflicts import find as find_conflicts
 from rabbit.engine import Engine
 from rabbit.exporting import archive, dossier, restore
 from rabbit.intake import Intake, extract
@@ -443,6 +444,38 @@ class CoreTests(unittest.TestCase):
         count=len(FixtureHandler.calls);semantic_search(self.store,"signal")
         self.assertEqual(count+1,len(FixtureHandler.calls))
 
+    def test_conflict_candidates_need_the_same_sentence_and_a_differing_number(self):
+        ingest=lambda name,text:self.intake.ingest(self.i["id"],text.encode(),name,"text/plain")
+        ingest("log.txt","The observatory recorded the narrow-band signal for 72 seconds on 1977-08-15.\nRevenue in 2019 was 5 million dollars for the whole group.\nThe RX-7 receiver was calibrated before the survey began that night.")
+        ingest("reprint.txt","The observatory recorded the narrow-band signal for 37 seconds on 1977-08-15.\nRevenue in 2020 was 6 million dollars for the whole group.\nThe RX-9 receiver was calibrated before the survey began that night.")
+        found=find_conflicts(self.store.list(investigation_id=self.i["id"]))
+        self.assertEqual(1,len(found))  # the series (every number differs) and the model names (RX-7 / RX-9) are not conflicts
+        self.assertEqual({"72","37"},{found[0]["differences"][0]["a"],found[0]["differences"][0]["b"]})
+        self.assertEqual(1,found[0]["shared_numbers"])
+        self.assertEqual(2,len(set(found[0]["artifacts"])))
+        self.assertIn("## Possible conflicts between sources",dossier(self.store,self.i["id"]))
+        application=Application(self.temp.name,example=False);self.engine=application.engine
+        self.assertEqual(found,application.state(self.i["id"])["conflicts"])
+
+    def test_one_source_repeating_a_sentence_is_not_a_conflict(self):
+        self.source("The tower is 300 meters tall according to the first survey team.\nThe tower is 324 meters tall according to the first survey team.")
+        self.assertEqual([],find_conflicts(self.store.list(investigation_id=self.i["id"])))
+        self.assertNotIn("Possible conflicts",dossier(self.store,self.i["id"]))
+
+    def test_summaries_count_records_and_archived_investigations_stop_watching(self):
+        self.source()
+        summary=self.store.summaries()[self.i["id"]]
+        self.assertEqual(1,summary["counts"]["artifact"])
+        self.assertGreaterEqual(summary["last_activity"],self.i["created_at"])
+        engine=self.runtime()
+        watch=self.store.create("watch",self.i["id"],title="Watch",urls=[self.base+"/source"],enabled=True,interval_minutes=60,next_run="",last_run=None)
+        self.assertTrue(engine.watch_due(watch))
+        application=Application(self.temp.name,example=False)
+        application.engine.shutdown.set()
+        application.post("/api/records/"+self.i["id"],{"status":"archived"})
+        self.assertFalse(engine.watch_due(watch))
+        self.assertFalse(engine.watch_due({**watch,"enabled":False}))
+
     def test_local_http_api_roundtrip_and_immutable_artifacts(self):
         application=Application(self.temp.name,example=False)
         self.engine=application.engine
@@ -459,6 +492,7 @@ class CoreTests(unittest.TestCase):
                 application.post("/api/records/"+a["id"],{"text":"overwrite"})
             bootstrap=json.load(urllib.request.urlopen(base+"/api/bootstrap"))
             self.assertTrue(set(("anthropic","openai","openrouter","venice","ollama","lmstudio")).issubset(bootstrap["providers"]))
+            self.assertEqual(1,bootstrap["summaries"][self.i["id"]]["counts"]["artifact"])
         finally:
             server.shutdown();server.server_close()
 

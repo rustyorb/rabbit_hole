@@ -308,11 +308,18 @@ class Engine:
                 message=f"{sum(r.get('change') == 'changed' for r in results)} changed sources; {failed} failures.")
             self.store.update(watch["id"], last_run=now(), last_operation=op["id"])
 
+    def watch_due(self, watch):
+        """An enabled watch whose time has come. Archived investigations do no background work."""
+        if not watch.get("enabled") or watch["next_run"] > now():
+            return False
+        owner = self.store.get(watch["investigation_id"], required=False)
+        return not (owner and owner.get("status") == "archived")
+
     def _schedule(self):
         while not self.shutdown.wait(5):
             for watch in self.store.list("watch"):
                 try:
-                    if not watch.get("enabled") or watch["next_run"] > now():
+                    if not self.watch_due(watch):
                         continue
                     previous = self.store.get(watch.get("last_operation", ""), required=False)
                     if previous and previous.get("status") in {"queued", "running", "paused"}:

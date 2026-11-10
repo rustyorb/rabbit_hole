@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from rabbit.conflicts import find as find_conflicts
 from rabbit.engine import Engine
 from rabbit.exporting import archive, dossier, restore
 from rabbit.intake import Intake
@@ -40,7 +41,7 @@ class Application:
                 record.pop(key, None)
             if record["kind"] == "operation" and record.get("parent_id"):
                 record.pop("output", None)
-        return {"investigation": investigation, "records": records,
+        return {"investigation": investigation, "records": records, "conflicts": find_conflicts(records),
                 "history": [{k: v for k, v in h.items() if k != "snapshot"} for h in self.store.history(iid, 40)],
                 "as_of": before}
 
@@ -191,7 +192,8 @@ def make_handler(application):
             store = application.store
             try:
                 if path == "/api/bootstrap":
-                    return self.send({"investigations": store.list("investigation"), "settings": store.settings(),
+                    return self.send({"investigations": store.list("investigation"), "summaries": store.summaries(),
+                                      "settings": store.settings(),
                                       "providers": PROVIDERS, "saved_credentials": [p for p in PROVIDERS if store.credentials.has(p)],
                                       "version": "0.1.0", "data_dir": str(store.root)})
                 if path == "/api/health":

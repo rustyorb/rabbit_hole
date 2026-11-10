@@ -1,9 +1,38 @@
 import {esc,icon,button,badge,date,label,short,empty,jsonView} from './ui.js';
 
-export function evidenceView(records, query='') {
-  const artifacts=records.filter(r=>r.kind==='artifact' && label(r).toLowerCase().includes(query.toLowerCase()));
+const TOKEN=/[\p{L}\p{N}]+(?:[-.,:/'’][\p{L}\p{N}]+)*/gu;
+// Marks the numbers a conflict turns on. Tokens are counted the way rabbit/conflicts.py counts them.
+function markNumbers(statement,positions){
+  let out='',last=0,n=-1;
+  for(const m of statement.matchAll(TOKEN)){
+    if(/\p{L}/u.test(m[0]))continue;
+    n++;if(!positions.has(n))continue;
+    out+=esc(statement.slice(last,m.index))+`<mark>${esc(m[0])}</mark>`;last=m.index+m[0].length;
+  }
+  return out+esc(statement.slice(last));
+}
+
+export function conflictList(conflicts,records){
+  if(!conflicts?.length)return '';
+  const title=id=>label(records.find(r=>r.id===id));
+  return `<section id="conflicts" class="conflicts"><div class="section-heading"><div><h2>Where sources disagree</h2><p>The same sentence appears in two sources with a different number or date. Read both passages before deciding which to trust.</p></div><span class="count">${conflicts.length}</span></div>${conflicts.map(c=>{const positions=new Set(c.differences.map(d=>d.position));return `<article class="conflict">${[0,1].map(side=>`<button class="conflict-side" data-select="${c.claims[side]}"><small>${esc(title(c.artifacts[side]))}</small><span>${markNumbers(c.statements[side],positions)}</span></button>`).join('')}</article>`;}).join('')}</section>`;
+}
+
+export function claimRows(records,{claimQuery='',claimStatus='',claimSource='',claimLimit=200}={}){
+  const words=claimQuery.toLowerCase().split(/\s+/).filter(Boolean);
+  const titles=new Map(records.filter(r=>r.kind==='artifact').map(a=>[a.id,a.title]));
+  const all=records.filter(r=>r.kind==='claim');
+  const shown=all.filter(c=>(!claimStatus||c.status===claimStatus)&&(!claimSource||c.artifact_id===claimSource)&&words.every(w=>c.statement.toLowerCase().includes(w)));
+  if(!shown.length)return `<p class="muted claim-tally" role="status">${all.length?'No claim matches these filters.':'No claims yet. They appear when a source with readable text is added.'}</p>`;
+  return shown.slice(0,claimLimit).map(c=>`<button class="claim-row" data-select="${c.id}">${badge(c.status)}<span>${esc(c.statement)}</span><small>${esc(short(titles.get(c.artifact_id)||'',30))} · p. ${c.anchor?.page||'—'} · line ${c.anchor?.line||'—'}</small>${icon('arrow')}</button>`).join('')+`<p class="muted claim-tally" role="status">${shown.length===all.length?`${all.length} claim${all.length===1?'':'s'}`:`${shown.length} of ${all.length} claims match`}${shown.length>claimLimit?`, showing the first ${claimLimit}. <button class="text-button" data-action="more-claims">Show ${Math.min(200,shown.length-claimLimit)} more</button>`:'.'}</p>`;
+}
+
+export function evidenceView(records, options={}) {
+  const artifacts=records.filter(r=>r.kind==='artifact');
   if(!artifacts.length) return empty('Every fragment is an entry point.','Drop a document, paste a passage, or preserve a webpage to begin.');
-  return `<div class="section-heading"><div><h2>Your sources</h2><p>Original sources, preserved independently of interpretation.</p></div>${button('drop','Add evidence','plus','primary')}</div><div class="table-wrap"><table><thead><tr><th>Source</th><th>Extraction</th><th>Acquired</th><th>Integrity</th></tr></thead><tbody>${artifacts.map(a=>`<tr data-select="${a.id}" tabindex="0"><td><div class="source-name">${icon('file')}<div><strong>${esc(a.title)}</strong><small>${esc(a.url||a.filename)}</small></div></div></td><td>${badge(a.status)}<small>${esc(a.extraction.method)}</small></td><td>${date(a.created_at)}</td><td><code>${a.sha256.slice(0,10)}…</code><small>${(a.size/1024).toFixed(1)} KB</small></td></tr>`).join('')}</tbody></table></div><div class="section-heading"><div><h2>What the sources say</h2><p>What each source says. These are candidates for review, not verified facts.</p></div><span class="count">${records.filter(r=>r.kind==='claim').length}</span></div><div class="claim-list">${records.filter(r=>r.kind==='claim').map(c=>`<button class="claim-row" data-select="${c.id}">${badge(c.status)}<span>${esc(c.statement)}</span><small>p. ${c.anchor?.page||'—'} · line ${c.anchor?.line||'—'}</small>${icon('arrow')}</button>`).join('')}</div>`;
+  const claims=records.filter(r=>r.kind==='claim'),statuses=[...new Set(claims.map(c=>c.status))].sort();
+  const filters=claims.length?`<div class="claim-filter"><label class="graph-search">${icon('search')}<input id="claim-search" type="search" placeholder="Filter by words in the claim…" value="${esc(options.claimQuery||'')}" aria-label="Filter claims by words"></label><select id="claim-status" aria-label="Filter claims by classification"><option value="">Every classification</option>${statuses.map(s=>`<option value="${esc(s)}" ${s===options.claimStatus?'selected':''}>${esc(s.replaceAll('-',' '))}</option>`).join('')}</select><select id="claim-source" aria-label="Filter claims by source"><option value="">Every source</option>${artifacts.map(a=>`<option value="${a.id}" ${a.id===options.claimSource?'selected':''}>${esc(short(a.title,60))}</option>`).join('')}</select></div>`:'';
+  return `<div class="section-heading"><div><h2>Your sources</h2><p>Original sources, preserved independently of interpretation.</p></div>${button('drop','Add evidence','plus','primary')}</div><div class="table-wrap"><table><thead><tr><th>Source</th><th>Extraction</th><th>Acquired</th><th>Integrity</th></tr></thead><tbody>${artifacts.map(a=>`<tr data-select="${a.id}" tabindex="0"><td><div class="source-name">${icon('file')}<div><strong>${esc(a.title)}</strong><small>${esc(a.url||a.filename)}</small></div></div></td><td>${badge(a.status)}<small>${esc(a.extraction.method)}</small></td><td>${date(a.created_at)}</td><td><code>${a.sha256.slice(0,10)}…</code><small>${(a.size/1024).toFixed(1)} KB</small></td></tr>`).join('')}</tbody></table></div>${conflictList(options.conflicts,records)}<div class="section-heading"><div><h2>What the sources say</h2><p>What each source says. These are candidates for review, not verified facts.</p></div><span class="count">${claims.length}</span></div>${filters}<div id="claim-list" class="claim-list">${claimRows(records,options)}</div>`;
 }
 
 export function timelineView(records) {

@@ -15,6 +15,11 @@ RABBIT//HOLE is a local investigative workbench. The repo holds two implementati
 
 `rabbithole_project_overview.md` is the north star for both.
 
+## Working agreement
+
+- Owner's standing instruction (2026-11-09): "always push and merge". Commit finished work, push the branch, open a pull request and merge it once its checks pass, without asking each time. Stage files by name.
+- The copy of the Windows workbench that runs day to day is outside this repo, at `P:\rabbit_hole`. It is not a git checkout and it holds the live `data/`. Changes made here do not reach it until its files are replaced and its server is restarted; ask before doing either.
+
 ## Completion gate (from `.cursor/rules/overview-85-gate.mdc`, always applies)
 
 - `rabbithole_project_overview.md` is the acceptance standard. Work is not "done" while measured overview coverage is below **85%** (71.4% as of 2026-11-09), even after commits, passing tests, or closed todos.
@@ -92,7 +97,7 @@ The workbench is one React file (`App.tsx`, every view) plus `api.ts` (typed fet
 
 ## Architecture: Windows workbench
 
-`app.py` is a `ThreadingHTTPServer` whose `Application.post` dispatches on path. `rabbit/store.py` holds JSON records by kind with a `history` table and an FTS5 index; `intake.py` preserves originals and extracts with exact anchors; `providers.py` implements the six provider protocols plus a custom one; `engine.py` runs research jobs, the Tribunal and the watch scheduler with checkpoints; `exporting.py` builds dossiers and integrity-checked archives; `credentials.py` wraps Windows DPAPI. `web/` is native ES modules served as-is; its files pack many statements per line (some lines run past 1,000 characters), so find code there by pattern, not by line number. `pypdf` is optional and the only third-party import.
+`app.py` is a `ThreadingHTTPServer` whose `Application.post` dispatches on path. `rabbit/store.py` holds JSON records by kind with a `history` table and an FTS5 index; `intake.py` preserves originals and extracts with exact anchors; `providers.py` implements the six provider protocols plus a custom one; `engine.py` runs research jobs, the Tribunal and the watch scheduler with checkpoints; `exporting.py` builds dossiers and integrity-checked archives; `credentials.py` wraps Windows DPAPI; `conflicts.py` derives conflict candidates from claim text on every state read and stores nothing. `web/` is native ES modules served as-is: `app.js` owns state, events and routing (`#/<investigation id>/<screen>`), `journey.js` and `views.js` return HTML strings, and `flow.css` loads last for flow additions so the long single-line rules in the other stylesheets rarely need editing. The JS packs many statements per line (some lines run past 1,000 characters), so find code there by pattern, not by line number. `pypdf` is optional and the only third-party import.
 
 Rules carried from `windows-workbench/AGENTS.md`:
 
