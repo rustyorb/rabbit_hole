@@ -58,6 +58,8 @@ python installer/build.py --makensis C:\tools\nsis\makensis.exe   # writes dist/
 
 Tests must run from `windows-workbench/` (they import `app` directly) and write scratch data to `work/`.
 
+The root `README.md` follows the owner's house style (hero, themed badges, SVG dividers, an animated SVG diagram, real screenshots and a timelapse). Its images are never drawn by hand: `python -X utf8 docs/readme/capture.py`, run from the repo root, starts the Windows workbench on a spare port with an empty data folder, drives it in Chrome, and rewrites everything in `docs/readme/`. Re-run it when the interface changes, and update the counts the README quotes from `docs/readme/run.json`.
+
 ## Architecture: TypeScript monorepo
 
 Dependency direction: `evidence` (no deps) and `ingest` (only `pdf-parse`) are leaves; `agents` uses both; `apps/server` uses all three; `apps/workbench` talks to the server over HTTP and imports a few pure helpers from `ingest`.

@@ -1,0 +1,16 @@
+{
+  "captured": "2026-11-09",
+  "question": "What was the Wow! signal, and has anyone explained it?",
+  "pages": [
+    "https://en.wikipedia.org/wiki/Wow!_signal",
+    "https://en.wikipedia.org/wiki/Big_Ear"
+  ],
+  "records": {
+    "operation": 3,
+    "artifact": 2,
+    "entity": 203,
+    "relationship": 219,
+    "claim": 165,
+    "event": 172
+  }
+}

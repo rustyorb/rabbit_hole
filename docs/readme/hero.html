@@ -1,0 +1,20 @@
+<!doctype html>
+<!-- Layout for docs/readme/hero.webp. capture.py renders this page at 2100 x 900 after it has captured graph.webp. -->
+<meta charset="utf-8">
+<style>
+  @font-face { font-family: Outfit; src: url(../../windows-workbench/web/assets/Outfit-variable.ttf); font-weight: 100 900; }
+  html, body { margin: 0; width: 2100px; height: 900px; overflow: hidden; background: #050505; color: #f8f5ef; font-family: Outfit, sans-serif; }
+  .graph {
+    position: absolute; right: -300px; top: 50%; height: 1060px; transform: translateY(-50%); opacity: .9;
+    -webkit-mask-image: linear-gradient(to right, transparent 34%, #000 60%, #000 84%, transparent 100%), linear-gradient(to bottom, transparent 2%, #000 18%, #000 82%, transparent 98%);
+    -webkit-mask-composite: source-in; mask-composite: intersect;
+  }
+  .mark { position: absolute; left: 120px; top: 292px; width: 900px; }
+  p { position: absolute; left: 124px; margin: 0; }
+  .line { top: 512px; font-size: 50px; font-weight: 500; letter-spacing: -.6px; }
+  .what { top: 592px; font-size: 30px; color: #b6b2ac; }
+</style>
+<img class="graph" src="graph.webp" alt="">
+<img class="mark" src="../../windows-workbench/web/assets/rabbit-hole-wordmark-dark.svg" alt="">
+<p class="line">One fragment. Infinite questions. No lost trails.</p>
+<p class="what">A local investigative workbench that keeps every claim tied to its source.</p>
