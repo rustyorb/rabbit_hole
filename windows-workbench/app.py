@@ -17,11 +17,12 @@ from rabbit.conflicts import find as find_conflicts
 from rabbit.engine import Engine
 from rabbit.exporting import archive, dossier, restore
 from rabbit.intake import Intake
-from rabbit.providers import PROVIDERS, Provider, semantic_search
+from rabbit.providers import PROVIDERS, Provider, check_key_env, semantic_search
 from rabbit.sample import seed
 from rabbit.store import Store, now
 
 ROOT = Path(__file__).resolve().parent
+MAX_BODY = 768 * 2**20  # a file arrives base64-encoded inside JSON, so this allows an original of about 570 MB
 STATUSES = {"directly-observed", "source-documented", "independently-corroborated", "reasonably-inferred",
             "hypothetical", "contested", "contradicted", "unresolved", "currently-untestable"}
 
@@ -43,8 +44,13 @@ class Application:
             if record["kind"] == "operation" and record.get("parent_id"):
                 record.pop("output", None)
         return {"investigation": investigation, "records": records, "conflicts": find_conflicts(records),
+                "pulse": self.store.pulse(iid),
                 "history": [{k: v for k, v in h.items() if k != "snapshot"} for h in self.store.history(iid, 40)],
                 "as_of": before}
+
+    def credential_state(self):
+        saved = [p for p in PROVIDERS if self.store.credentials.has(p)]
+        return {"saved_credentials": saved, "credential_addresses": {p: self.store.credentials.address(p) for p in saved}}
 
     def validate_refs(self, iid, identifiers):
         for ident in identifiers:
@@ -81,9 +87,13 @@ class Application:
                     changes.update(connection)
                 store.save_settings(changes)
             settings = {**store.runtime_settings(provider), **body, "provider": provider}
-            if body.get("api_key"):
-                settings["_api_key"] = body["api_key"]
-            result = {"connection_saved": saved, "saved_credentials": [p for p in PROVIDERS if store.credentials.has(p)]}
+            check_key_env(settings.get("key_env", ""))
+            # A saved key goes only to the server address it was saved for, never to one named in this request.
+            settings["_api_key"] = body.get("api_key") or store.credentials.get(provider, settings["base_url"])
+            bound = store.credentials.address(provider)
+            if not settings["_api_key"] and store.credentials.has(provider) and bound is not None:
+                raise ValueError(f"The saved key belongs to {bound}. Enter the key again to use it with this address.")
+            result = {"connection_saved": saved, **self.credential_state()}
             if saved:
                 result["settings"] = store.settings()
             try:
@@ -178,7 +188,7 @@ def make_handler(application):
             if not isinstance(data, bytes):
                 data = json.dumps(data, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
-            self.send_header("Content-Type", mime)
+            self.send_header("Content-Type", re.sub(r"[\r\n]", "", mime))
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -215,7 +225,7 @@ def make_handler(application):
                 if path == "/api/bootstrap":
                     return self.send({"investigations": store.list("investigation"), "summaries": store.summaries(),
                                       "settings": store.settings(),
-                                      "providers": PROVIDERS, "saved_credentials": [p for p in PROVIDERS if store.credentials.has(p)],
+                                      "providers": PROVIDERS, **application.credential_state(),
                                       "version": "0.1.0", "data_dir": str(store.root)})
                 if path == "/api/health":
                     return self.send({"ok": True, "version": "0.1.0"})
@@ -224,6 +234,9 @@ def make_handler(application):
                     iid = query.get("investigation_id", [None])[0]
                     results = semantic_search(store, q, iid) if query.get("mode", [""])[0] == "semantic" else store.search(q, iid)
                     return self.send({"results": [{k: v for k, v in r.items() if k not in {"text", "segments", "vectors"}} for r in results]})
+                match = re.fullmatch(r"/api/investigations/([a-f0-9]+)/pulse", path)
+                if match:
+                    return self.send({"pulse": store.pulse(match[1])})
                 match = re.fullmatch(r"/api/investigations/([a-f0-9]+)", path)
                 if match:
                     return self.send(application.state(match[1], query.get("before", [None])[0]))
@@ -266,7 +279,10 @@ def make_handler(application):
                 origin = self.headers.get("Origin")
                 if origin and urllib.parse.urlparse(origin).netloc != self.headers.get("Host"):
                     return self.send({"error": "Use the app's own browser tab for this action."}, status=403)
-                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 <= length <= MAX_BODY:
+                    return self.send({"error": f"That is larger than this app accepts in one request ({MAX_BODY // 2**20} MB)."}, status=413)
+                body = json.loads(self.rfile.read(length) or b"{}")
                 self.send(application.post(urllib.parse.urlparse(self.path).path, body))
             except (ValueError, KeyError, TypeError) as error:
                 self.send({"error": str(error)}, status=400)

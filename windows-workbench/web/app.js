@@ -4,7 +4,7 @@ import * as views from './views.js';
 import * as journey from './journey.js';
 
 const app=document.querySelector('#app'), dialog=document.querySelector('#dialog');
-const state={iid:localStorage.getItem('rh-investigation'),page:'home',view:'graph',records:[],history:[],conflicts:[],summaries:{},selected:null,query:'',filter:'',claimQuery:'',claimStatus:'',claimSource:'',claimLimit:200,showArchived:false,graphLimit:120,snapshot:null,focusId:undefined};
+const state={iid:localStorage.getItem('rh-investigation'),page:'home',view:'graph',records:[],history:[],conflicts:[],summaries:{},selected:null,query:'',filter:'',claimQuery:'',claimStatus:'',claimSource:'',claimLimit:200,conflictLimit:50,pulse:0,showArchived:false,graphLimit:120,snapshot:null,focusId:undefined};
 let graphControl,selectedRecord,selectionSerial=0,refreshing=false,sourceAnchor=null,shownRoute=null;
 const types={graph:'graph',evidence:'file',timeline:'timeline',map:'map',dossier:'file'};
 // Every screen has an address, so Back, Forward, reload and a pasted link all land where the reader was.
@@ -42,7 +42,7 @@ function modal(title,html,onSubmit,submit='Save',wide=false) {
 dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close();});
 
 async function bootstrap() {
-  const data=await api('/api/bootstrap');state.investigations=data.investigations;state.summaries=data.summaries||{};state.settings=data.settings;state.providers=data.providers;state.savedCredentials=data.saved_credentials;
+  const data=await api('/api/bootstrap');state.investigations=data.investigations;state.summaries=data.summaries||{};state.settings=data.settings;state.providers=data.providers;state.savedCredentials=data.saved_credentials;state.credentialAddresses=data.credential_addresses||{};
   const route=shownRoute===null?readRoute():null;
   if(route&&state.investigations.some(i=>i.id===route.iid)){state.iid=route.iid;state.page=route.page;if(route.view)state.view=route.view;}
   if(!state.investigations.some(i=>i.id===state.iid))state.iid=(state.investigations.find(i=>i.status!=='archived')||state.investigations[0])?.id;
@@ -51,9 +51,9 @@ async function bootstrap() {
 async function load() {
   if(!state.iid)return;
   const data=await api(`/api/investigations/${state.iid}${state.snapshot?'?before='+encodeURIComponent(state.snapshot):''}`);
-  state.investigation=data.investigation;state.records=data.records;state.history=data.history;state.conflicts=data.conflicts||[];
+  state.investigation=data.investigation;state.records=data.records;state.history=data.history;state.conflicts=data.conflicts||[];state.pulse=data.pulse||0;
   localStorage.setItem('rh-investigation',state.iid);
-  if(state.loaded!==state.iid){state.loaded=state.iid;state.claimQuery='';state.claimStatus='';state.claimSource='';state.claimLimit=200;}
+  if(state.loaded!==state.iid){state.loaded=state.iid;state.claimQuery='';state.claimStatus='';state.claimSource='';state.claimLimit=200;state.conflictLimit=50;}
   if(state.selected&&!state.records.some(r=>r.id===state.selected))state.selected=null;
   if(state.focusId && !state.records.some(r=>r.id===state.focusId))state.focusId=undefined;
   if(state.focusId===undefined)state.focusId=state.records.find(r=>r.id===state.selected&&['artifact','entity','hypothesis'].includes(r.kind))?.id||state.records.find(r=>r.kind==='artifact')?.id;
@@ -123,7 +123,7 @@ function renderMarkdown(text) {
   return text.split('\n').map(line=>{if(line.startsWith('```')){code=!code;return code?'<pre>':'</pre>';}if(code)return esc(line)+'\n';const h=line.match(/^(#{1,3}) (.*)/);if(h)return `<h${h[1].length}>${esc(h[2])}</h${h[1].length}>`;return line.trim()?`<p>${esc(line).replace(/\*\*(.*?)\*\*/g,'<strong>$1</strong>').replace(/`([^`]+)`/g,'<code>$1</code>')}</p>`:'';}).join('');
 }
 function drawGraph(){const target=document.querySelector('#network-container');if(!target)return;graphControl=graph(target,state.records,state.selected,selectRecord,{iid:state.iid,query:state.query,filter:state.filter,limit:state.graphLimit,focusId:state.query||state.filter?null:state.focusId});}
-async function selectRecord(id) {
+async function selectRecord(id,reveal=false) {
   if(state.page==='home')return;
   const serial=++selectionSerial;
   try{
@@ -134,12 +134,14 @@ async function selectRecord(id) {
     state.selected=id;selectedRecord=record;
     document.querySelector('#inspector-content').innerHTML=views.inspector(record,state.records);
     document.querySelector('.inspector-footer').innerHTML=button('investigate-selected','Investigate this','arrow','accent');
-    showDetails(true);
+    showDetails(true);if(reveal)revealSourceDetails();
     graphControl?.select(id);
     document.querySelectorAll('[data-select]').forEach(el=>el.classList.toggle('selected',el.dataset.select===id));
   }catch(error){toast(error.message,true);}
 }
 async function navigate(page,view) {if(page==='sources'){page='weave';view='evidence';}else if(page==='weave'&&!view)view='graph';state.page=page;if(view)state.view=view;render();if(state.selected)await selectRecord(state.selected);}
+// The home cards show counts, so they are read again each time the reader goes back to them.
+async function refreshHome(){try{const data=await api('/api/bootstrap');state.investigations=data.investigations;state.summaries=data.summaries||{};}catch(error){toast(error.message,true);}}
 async function afterMutation(message) {await load();if(message)toast(message);}
 function revealSourceDetails(){
   if(window.matchMedia('(max-width:720px)').matches)document.querySelector('.inspector')?.scrollIntoView({block:'start'});
@@ -165,7 +167,7 @@ function wireHome(){
   };
   document.querySelector('#start-files').onchange=async e=>{
     const files=[...e.target.files];if(!files.length)return;
-    try{await createInvestigation(files.length===1?files[0].name:`Explore ${files[0].name} and ${files.length-1} more sources`);await uploadFiles(files);}
+    try{await createInvestigation(files.length===1?files[0].name:`Explore ${files[0].name} and ${files.length-1} more sources`);state.page='drop';render();await uploadFiles(files);}
     catch(error){toast(error.message,true);}
   };
 }
@@ -190,7 +192,7 @@ function settingsDialog(){
   const capture=()=>{const f=new FormData(form);profiles[current]={...profiles[current],...Object.fromEntries(['base_url','model','key_env','max_output_tokens'].map(k=>[k,f.get(k)])),model:f.get('model_override').trim()||f.get('model')};keys[current]=f.get('api_key');};
   modal('Connections & runtime',`<p class="help">Anthropic, OpenAI, OpenRouter, Venice AI, Ollama, and LM Studio are built in. Each connection remembers its own endpoint and model. Choose the active connection below.</p>`+selectField('provider','Active model connection',providerChoices,s.provider)+field('base_url','Server address','url',s.base_url)+`<div class="key-entry">`+field('api_key','API key (optional for local models)','password','','autocomplete="new-password" placeholder="Leave blank to keep a saved key"')+`<button type="button" id="fetch-models" class="accent">Save key &amp; fetch models</button></div><p id="credential-status" class="help"></p>`+selectField('model','Model',[],'')+`<p id="provider-result" class="help" aria-live="polite"></p><div class="form-grid">`+field('max_output_tokens','Maximum output tokens','number',s.max_output_tokens,'min="1"')+field('context_chars','Evidence context (characters)','number',s.context_chars,'min="1000"')+`</div><details><summary>Advanced connection settings</summary><div class="advanced-fields">`+field('model_override','Manual model ID (optional)','text','','placeholder="For a private model or custom alias"')+field('key_env','Read API key from this server environment variable','text',s.key_env)+field('anthropic_version','Anthropic API version','text',s.anthropic_version)+`</div></details><hr><h3>Semantic retrieval</h3>`+selectField('embedding_provider','Embedding connection',[['','Use the active connection'],...providerChoices.filter(([id])=>!['none','anthropic'].includes(id))],s.embedding_provider)+`<div class="key-entry">`+selectField('embedding_model','Embedding model (optional)',[],'')+`<button type="button" id="fetch-embedding-models">Fetch models</button></div><p id="embedding-result" class="help" aria-live="polite"></p><details><summary>Manual embedding model</summary><div class="advanced-fields">`+field('embedding_override','Manual embedding model ID (optional)','text')+`</div></details><hr><h3>Source discovery</h3>`+field('search_url','SearXNG JSON search endpoint (optional)','url',s.search_url,'placeholder="http://localhost:8080/search"')+`<p class="help">Save key &amp; fetch models saves this connection immediately. Save connections applies your model selections and other settings. Saved keys are encrypted for this Windows account and excluded from research archives. Cloud analysis sends the selected source context to the chosen provider.</p>`,async f=>{capture();const data=Object.fromEntries(f);delete data.api_key;data.model=profiles[current].model;data.embedding_model=f.get('embedding_override').trim()||f.get('embedding_model');delete data.model_override;delete data.embedding_override;state.settings=await api('/api/settings',{...data,profiles,api_keys:keys});await bootstrap();toast('Provider connections saved.');},'Save connections',true);
   const form=dialog.querySelector('form'),input=name=>form.elements.namedItem(name);
-  const credentialStatus=()=>{form.querySelector('#credential-status').textContent=state.savedCredentials?.includes(current)?'Key saved. Leave the field blank to reuse it.':'Enter a key for this provider. Local servers can connect without one.';};
+  const credentialStatus=()=>{const kept=state.credentialAddresses?.[current],here=input('base_url').value.replace(/\/+$/,'');form.querySelector('#credential-status').textContent=!state.savedCredentials?.includes(current)?'Enter a key for this provider. Local servers can connect without one.':kept&&kept!==here?`The saved key belongs to ${kept}. Enter it again to use it with this address.`:'Key saved. Leave the field blank to reuse it.';};
   const catalogFor=(provider,base)=>catalogs[provider]?.base_url===base.replace(/\/+$/,'')?catalogs[provider].models:null;
   const fillModels=(name,models,value='')=>{
     const all=[...new Set([...(models||[]),...(value?[value]:[])])].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true,sensitivity:'base'})||a.localeCompare(b));
@@ -210,7 +212,7 @@ function settingsDialog(){
     const request={provider,...profile,api_key:keys[provider]||'',anthropic_version:input('anthropic_version').value,save_connection:save};
     button.disabled=true;result.textContent=save?'Saving connection and fetching all models…':'Fetching all models…';
     try{
-      const data=await api('/api/models',request);state.savedCredentials=data.saved_credentials||state.savedCredentials;if(data.settings)state.settings=data.settings;
+      const data=await api('/api/models',request);state.savedCredentials=data.saved_credentials||state.savedCredentials;state.credentialAddresses=data.credential_addresses||state.credentialAddresses;if(data.settings)state.settings=data.settings;
       if(data.connection_saved){keys[provider]='';if(current===provider&&input('api_key').value===request.api_key)input('api_key').value='';credentialStatus();}
       if(data.error)throw new Error('Connection saved; model fetch failed: '+data.error);
       catalogs[provider]={base_url:request.base_url.replace(/\/+$/,''),models:data.models};state.settings.model_catalogs=catalogs;
@@ -241,7 +243,7 @@ async function historyDialog(){
 }
 
 const actions={
-  home:()=>navigate('home'),drop:()=>navigate('drop'),settings:settingsDialog,search:searchDialog,history:historyDialog,
+  home:async()=>{await refreshHome();await navigate('home');},drop:()=>navigate('drop'),settings:settingsDialog,search:searchDialog,history:historyDialog,
   'start-files':()=>document.querySelector('#start-files')?.click(),
   research:()=>researchDialog(),hypothesis:()=>hypothesisDialog(),
   new:()=>modal('New investigation',field('title','What are you investigating?','text','','required autofocus')+area('description','Central question or context','','rows="3"'),async f=>{await createInvestigation(f.get('title'),f.get('description'));toast('Investigation created. Add a source or follow a question.');},'Create investigation'),
@@ -256,6 +258,7 @@ const actions={
   'clear-selection':()=>{state.selected=null;selectedRecord=null;document.querySelector('#inspector-content').innerHTML=views.inspector(null,state.records);document.querySelector('.inspector-footer').innerHTML='';document.querySelectorAll('[data-select].selected').forEach(el=>el.classList.remove('selected'));showDetails(false);graphControl?.select(null);},
   'toggle-archived':()=>{state.showArchived=!state.showArchived;render();},
   'more-claims':()=>{state.claimLimit+=200;drawClaims();},
+  'more-conflicts':()=>{state.conflictLimit+=50;const at=window.scrollY;renderWorkspace();window.scrollTo(0,at);},
   'review-conflicts':async()=>{await navigate('weave','evidence');document.querySelector('#conflicts')?.scrollIntoView({block:'start'});},
   details:()=>{
     const i=state.investigation;
@@ -325,7 +328,7 @@ document.addEventListener('click',async e=>{
     else if(el.dataset.resultFollowup){const objective=state.records.find(r=>r.id===el.dataset.resultFollowup)?.objective||selectedRecord?.objective;researchDialog(objective);}
     else if(el.dataset.nav)await navigate(el.dataset.nav);
     else if(el.dataset.view)await navigate('weave',el.dataset.view);
-    else if(el.dataset.select){if(['overview','continue'].includes(state.page)){state.selected=el.dataset.select;await navigate('weave','evidence');}else await selectRecord(el.dataset.select);}
+    else if(el.dataset.select){if(['overview','continue'].includes(state.page)){state.selected=el.dataset.select;await navigate('weave','evidence');}else await selectRecord(el.dataset.select,true);}
     else if(el.dataset.control){await api(`/api/operations/${el.dataset.id}/control`,{action:el.dataset.control});await afterMutation('Operation updated.');}
     else if(el.dataset.fork)researchDialog(state.records.find(r=>r.id===el.dataset.fork).objective);
     else if(el.dataset.tribunal){const h=state.records.find(r=>r.id===el.dataset.tribunal);researchDialog(h.statement||h.title,'tribunal');}
@@ -343,7 +346,7 @@ document.addEventListener('keydown',e=>{
 window.addEventListener('popstate',async()=>{
   if(dialog.open)dialog.close();
   const route=readRoute();
-  if(!route||!state.investigations?.some(i=>i.id===route.iid)){state.page='home';render();return;}
+  if(!route||!state.investigations?.some(i=>i.id===route.iid)){await refreshHome();state.page='home';render();return;}
   state.page=route.page;if(route.view)state.view=route.view;
   try{
     if(route.iid===state.iid){render();if(state.selected)await selectRecord(state.selected);}
@@ -358,7 +361,7 @@ setInterval(async()=>{
   if(refreshing||!state.iid||state.snapshot||dialog.open||state.page==='home')return;
   const active=state.records.some(r=>(r.kind==='operation'&&['queued','running'].includes(r.status))||(r.kind==='watch'&&r.enabled));
   if(!active)return;refreshing=true;
-  try{const data=await api(`/api/investigations/${state.iid}`);const changed=JSON.stringify(data.records)!==JSON.stringify(state.records);state.records=data.records;state.history=data.history;state.conflicts=data.conflicts||[];if(changed){updateCounts();document.querySelector('#activity-content').innerHTML=views.ledger(state.records,state.history,3);if(['overview','burrow','frontier'].includes(state.page))renderWorkspace();else if(state.page==='weave'&&state.view==='graph')drawGraph();if(state.selected)await selectRecord(state.selected);}}
+  try{const {pulse}=await api(`/api/investigations/${state.iid}/pulse`);const changed=pulse!==state.pulse;if(changed){const data=await api(`/api/investigations/${state.iid}`);state.records=data.records;state.history=data.history;state.conflicts=data.conflicts||[];state.pulse=data.pulse||pulse;updateCounts();const rail=document.querySelector('.journey-rail');if(rail){const fresh=document.createElement('div');fresh.innerHTML=journey.caseNavigation(state);rail.replaceWith(fresh.firstElementChild);}document.querySelector('#activity-content').innerHTML=views.ledger(state.records,state.history,3);if(['overview','burrow','frontier'].includes(state.page))renderWorkspace();else if(state.page==='weave'&&state.view==='graph')drawGraph();if(state.selected)await selectRecord(state.selected);}}
   catch(error){toast('Could not refresh live operations: '+error.message,true);}finally{refreshing=false;}
 },2500);
 

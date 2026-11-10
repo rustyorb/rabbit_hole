@@ -7,7 +7,10 @@ export function graph(container, records, selected, select, options={}) {
     const neighborhood=new Set([options.focusId]);
     records.filter(r=>r.kind==='relationship'&&(r.source===options.focusId||r.target===options.focusId)).forEach(r=>{neighborhood.add(r.source);neighborhood.add(r.target);});
     nodes=nodes.filter(n=>neighborhood.has(n.id));
-    nodes.sort((a,b)=>a.id===options.focusId?-1:b.id===options.focusId?1:0);
+    // A source can name hundreds of things and only eight fit around it: show the ones it mentions most.
+    const weight=new Map();
+    records.filter(r=>r.kind==='relationship'&&(r.source===options.focusId||r.target===options.focusId)).forEach(r=>{const other=r.source===options.focusId?r.target:r.source;weight.set(other,(weight.get(other)||0)+(r.occurrences||1));});
+    nodes.sort((a,b)=>a.id===options.focusId?-1:b.id===options.focusId?1:(weight.get(b.id)||0)-(weight.get(a.id)||0)||label(a).localeCompare(label(b)));
   }
   if (options.filter) nodes=nodes.filter(r=>r.kind===options.filter);
   if (options.query) nodes=nodes.filter(r=>label(r).toLowerCase().includes(options.query.toLowerCase()));
@@ -38,7 +41,7 @@ export function graph(container, records, selected, select, options={}) {
     <defs><marker id="arrowhead" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0L6 3 0 6" fill="#59646f"/></marker></defs>
     <g class="graph-layer"><g class="edges">${edges.map(e=>`<g data-edge="${e.id}"><path d="${edgePath(e)}" class="edge"/><text class="edge-label" x="${(byId.get(e.source).x+byId.get(e.target).x)/2}" y="${(byId.get(e.source).y+byId.get(e.target).y)/2-8}">${esc(e.relation)}</text></g>`).join('')}</g>
     ${nodeList.map(n=>`<g class="graph-node ${n.kind} ${selected===n.id?'selected':''}" data-node="${n.id}" transform="translate(${n.x-nodeWidth/2},${n.y-29})" tabindex="0" role="button" aria-label="Inspect ${esc(label(n))}"><rect width="${nodeWidth}" height="58" rx="6"/><circle cx="14" cy="23" r="4"/><text class="node-title" x="25" y="25">${esc(short(label(n),compact?18:22))}</text><text class="node-kind" x="25" y="43">${esc(n.kind==='entity'?'NAME CANDIDATE':n.kind.toUpperCase())}</text><title>${esc(label(n))}</title></g>`).join('')}
-    </g></svg><div class="graph-foot"><span>${nodes.length} of ${totalGraph} nodes · ${edges.length} sourced relationships</span>${options.focusId?'<button type="button" data-action="full-graph">Show full graph</button>':total>nodes.length?'<button type="button" data-action="more-nodes">Show more</button>':''}<span>Drag to arrange · scroll to zoom</span></div>`;
+    </g></svg><div class="graph-foot"><span>${nodes.length} of ${totalGraph} nodes${options.focusId&&total>nodes.length?', most mentioned first':''} · ${edges.length} sourced relationships</span>${options.focusId?'<button type="button" data-action="full-graph">Show full graph</button>':total>nodes.length?'<button type="button" data-action="more-nodes">Show more</button>':''}<span>Drag to arrange · scroll to zoom</span></div>`;
   svg=container.querySelector('svg'); layer=svg.querySelector('.graph-layer');
   const updateTransform=()=>layer.setAttribute('transform',`translate(${transform.x},${transform.y}) scale(${transform.scale})`);
   updateTransform();

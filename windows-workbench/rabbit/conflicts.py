@@ -3,6 +3,10 @@
 Two claims from different sources are a candidate when they are the same sentence
 word for word and disagree only in a number or a date. Nothing here decides which
 source is right; it points at the pair so a person can read both passages.
+
+It sees verbatim sentences only. "Revenue was 4.2 million" against "revenues of 4.9
+million" is not reported, and a line that any one source repeats with different
+numbers (a page footer, a table row) is treated as a template and skipped.
 """
 import hashlib
 import re
@@ -35,6 +39,11 @@ def find(records):
             groups.setdefault(words, []).append((numbers, claim))
     found = []
     for members in groups.values():
+        by_source = {}
+        for numbers, claim in members:
+            by_source.setdefault(claim["artifact_id"], set()).add(numbers)
+        if any(len(values) > 1 for values in by_source.values()):
+            continue
         for index, (left_numbers, left) in enumerate(members):
             for right_numbers, right in members[index + 1:]:
                 if left["artifact_id"] == right["artifact_id"] or left_numbers == right_numbers:

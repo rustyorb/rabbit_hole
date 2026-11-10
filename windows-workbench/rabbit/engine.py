@@ -35,6 +35,9 @@ class Engine:
         self.shutdown = threading.Event()
         for op in store.list("operation"):
             if op.get("status") in {"running", "queued", "pausing"}:
+                if op.get("mode") == "monitor":
+                    store.update(op["id"], status="cancelled", message="Interrupted by server restart. The watch checks again on its schedule.")
+                    continue
                 store.update(op["id"], status="paused", message="Interrupted by server restart. Completed work is preserved; resume when ready.")
         self.scheduler = threading.Thread(target=self._schedule, daemon=True, name="frontier")
         self.scheduler.start()
@@ -69,7 +72,7 @@ class Engine:
             return self.store.update(ident, status="paused", message="Paused. An in-flight request may finish and be preserved.")
         if action == "cancel" and op["status"] not in {"complete", "cancelled"}:
             return self.store.update(ident, status="cancelled", message="Stopped; evidence and completed work retained.")
-        if action == "resume" and op["status"] in {"paused", "failed", "blocked"}:
+        if action == "resume" and op["status"] in {"paused", "failed", "blocked", "partial"}:
             if ident in self.active:
                 raise ValueError("The current request is finishing. Resume once its result has been saved.")
             result = self.store.update(ident, status="queued", message="Resuming saved checkpoint")
@@ -159,7 +162,7 @@ class Engine:
             cp["queue"].insert(0, interrupted)
             cp["findings"].append({"task": interrupted, "error": "Interrupted request; result was not checkpointed. Retried only within the remaining budget."})
         if not cp["initialized"]:
-            urls = list(dict.fromkeys(options.get("urls", []) + re.findall(r'https?://[^\s<>"\]]+', op["objective"])))
+            urls = list(dict.fromkeys(options.get("urls", []) + [u.rstrip(".,;:!?") for u in re.findall(r'https?://[^\s<>"\]]+', op["objective"])]))
             if settings.get("search_url"):
                 cp["queue"].append({"type": "search", "query": op["objective"], "depth": 0})
             for url in urls:
@@ -170,7 +173,9 @@ class Engine:
                         if url.startswith(("http://", "https://")):
                             cp["queue"].append({"type": "fetch", "url": url, "depth": 0})
             cp["initialized"] = True
-        while cp["queue"] and cp["used"] < budget:
+        # With a model connected, the last step of the budget is kept for its analysis of what was collected.
+        reserved = 1 if provider.available and not cp.get("analysis") and budget > 1 else 0
+        while cp["queue"] and cp["used"] < budget - reserved:
             if not self.proceeding(op["id"]):
                 return
             task = cp["queue"].pop(0)
@@ -261,6 +266,8 @@ class Engine:
                         cp["attempts"] -= 1
                 except Exception as error:
                     cp["failures"][role] = str(error)
+                    cp["attempts"] -= 1
+                    cp["failed_calls"] = cp.get("failed_calls", 0) + 1
                 self.store.update(op["id"], checkpoint=cp, output=cp["reviews"],
                                   message=f"{len(cp['reviews'])} independent reviews saved; {len(cp['failures'])} failed.")
         if not self.proceeding(op["id"]):
@@ -268,14 +275,22 @@ class Engine:
         if cp["reviews"] and cp["attempts"] < budget and not cp.get("adjudication"):
             cp["attempts"] += 1
             self.store.update(op["id"], checkpoint=cp)
-            cp["adjudication"] = self.step(op, "Adjudicator", "model", lambda: provider.chat(EVIDENCE_RULES +
-                "\nCompare these independent reviews. Preserve dissent. Return keys assessment, disagreements, missing_evidence, next_actions.",
-                json.dumps({"hypothesis": op["objective"], "reviews": cp["reviews"]})), {"model": provider.model})
+            try:
+                cp["adjudication"] = self.step(op, "Adjudicator", "model", lambda: provider.chat(EVIDENCE_RULES +
+                    "\nCompare these independent reviews. Preserve dissent. Return keys assessment, disagreements, missing_evidence, next_actions.",
+                    json.dumps({"hypothesis": op["objective"], "reviews": cp["reviews"]})), {"model": provider.model})
+                cp["failures"].pop("Adjudicator", None)
+            except Exception as error:
+                # A failed call has not used its place in the budget; Resume can try it again.
+                cp["attempts"] -= 1
+                cp["failed_calls"] = cp.get("failed_calls", 0) + 1
+                cp["failures"]["Adjudicator"] = str(error)
+                self.store.update(op["id"], checkpoint=cp)
         complete = len(cp["reviews"]) == len(ROLES) and bool(cp.get("adjudication"))
         if self.proceeding(op["id"]):
             self.store.update(op["id"], status="complete" if complete else "partial", checkpoint=cp,
                 output=cp["reviews"], analysis=cp.get("adjudication"), finished_at=now(),
-                usage={"requests": cp["attempts"]},
+                usage={"requests": cp["attempts"] + cp.get("failed_calls", 0)},
                 message="Independent model reviews preserved. This is analysis, not independent source corroboration." +
                         (" Some roles or adjudication are incomplete." if not complete else ""))
 
@@ -313,16 +328,16 @@ class Engine:
         if not watch.get("enabled") or watch["next_run"] > now():
             return False
         owner = self.store.get(watch["investigation_id"], required=False)
-        return not (owner and owner.get("status") == "archived")
+        if owner and owner.get("status") == "archived":
+            return False
+        previous = self.store.get(watch.get("last_operation") or "", required=False)
+        return not (previous and previous.get("status") in {"queued", "running"})
 
     def _schedule(self):
         while not self.shutdown.wait(5):
             for watch in self.store.list("watch"):
                 try:
                     if not self.watch_due(watch):
-                        continue
-                    previous = self.store.get(watch.get("last_operation", ""), required=False)
-                    if previous and previous.get("status") in {"queued", "running", "paused"}:
                         continue
                     interval = max(1, int(watch["interval_minutes"]))
                     self.store.update(watch["id"], next_run=(datetime.now(timezone.utc)+timedelta(minutes=interval)).isoformat())

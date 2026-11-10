@@ -15,29 +15,59 @@ from xml.etree import ElementTree
 from .store import now
 
 
+MAX_SOURCE = 512 * 2**20  # the most a single retrieved source may weigh
+
+
 class PageText(HTMLParser):
+    """The readable text and links of a page, leaving out markup that is not content.
+
+    Site menus, the page banner and the page footer are left out as well: their words are the
+    site's, not the source's, and they would otherwise turn into name candidates and research
+    leads. A header or footer inside an article, main or section belongs to the content and stays.
+    """
+    INERT = {"script", "style", "noscript", "svg", "template"}
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+    CONTENT = {"article", "main", "section"}
+    SITE_ROLES = {"navigation", "banner", "contentinfo", "search"}
+
     def __init__(self):
         super().__init__()
         self.parts, self.links = [], []
+        self.open = []  # (tag, leaves text out, is site furniture) for every open element
         self.hidden = 0
+        self.furniture = 0
+        self.headline = 0
+        self.left_out_furniture = False
         self.in_title = False
         self.title = ""
 
     def handle_starttag(self, tag, attrs):
-        if tag in {"script", "style", "noscript", "svg", "template"}:
-            self.hidden += 1
-        if tag == "title":
+        attributes = dict(attrs)
+        furniture = (tag == "nav" or attributes.get("role") in self.SITE_ROLES or
+                     (tag in {"header", "footer"} and not any(name in self.CONTENT for name, _, _ in self.open)))
+        hides = tag in self.INERT or furniture
+        if tag not in self.VOID:
+            self.open.append((tag, hides, furniture))
+            self.hidden += hides
+            self.furniture += furniture
+            self.headline += tag == "h1"
+        if tag == "title" and not self.hidden and not self.title:
             self.in_title = True
         if tag in {"p", "div", "br", "h1", "h2", "h3", "li", "tr", "section"}:
             self.parts.append("\n")
-        if tag == "a":
-            href = dict(attrs).get("href", "")
+        if tag == "a" and not self.hidden:
+            href = attributes.get("href", "")
             if href:
                 self.links.append(href)
 
     def handle_endtag(self, tag):
-        if tag in {"script", "style", "noscript", "svg", "template"}:
-            self.hidden = max(0, self.hidden - 1)
+        for index in range(len(self.open) - 1, -1, -1):
+            if self.open[index][0] == tag:
+                self.hidden -= sum(hides for _, hides, _ in self.open[index:])
+                self.furniture -= sum(furniture for _, _, furniture in self.open[index:])
+                self.headline -= sum(name == "h1" for name, _, _ in self.open[index:])
+                del self.open[index:]
+                break
         if tag == "title":
             self.in_title = False
         if tag in {"p", "div", "li", "tr"}:
@@ -46,8 +76,10 @@ class PageText(HTMLParser):
     def handle_data(self, data):
         if self.in_title:
             self.title += data
-        if not self.hidden:
-            self.parts.append(data)
+        if not self.hidden or (self.headline and self.hidden == self.furniture):
+            self.parts.append(data)  # the main headline is content wherever the page puts it
+        elif self.furniture and data.strip():
+            self.left_out_furniture = True
 
 
 def fetch(url, timeout=25):
@@ -57,7 +89,10 @@ def fetch(url, timeout=25):
                                                   "Accept": "text/html,application/pdf,*/*"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read(), response.headers.get_content_type(), response.url, dict(response.headers)
+            raw = response.read(MAX_SOURCE + 1)
+            if len(raw) > MAX_SOURCE:
+                raise ValueError(f"The source is larger than {MAX_SOURCE // 2**20} MB. Download it and add the file instead.")
+            return raw, response.headers.get_content_type(), response.url, dict(response.headers)
     except urllib.error.HTTPError as error:
         message = f"Source retrieval failed (HTTP {error.code}: {error.reason})."
         error.close()
@@ -99,7 +134,7 @@ def extract(raw, name, mime):
                                 if row.tag.endswith("}row"):
                                     cells = []
                                     for cell in row:
-                                        value = "".join(cell.itertext())
+                                        value = "".join("".join(part.itertext()) for part in cell if part.tag.endswith(("}v", "}is")))
                                         if cell.attrib.get("t") == "s" and value.isdigit():
                                             value = strings[int(value)]
                                         cells.append(value)
@@ -117,7 +152,8 @@ def extract(raw, name, mime):
             parser = PageText()
             parser.feed(text)
             text = "\n".join(line.strip() for line in "".join(parser.parts).splitlines() if line.strip())
-            details.update(method="html", links=parser.links, title=parser.title.strip())
+            details.update(method="html, without site menus, banner and footer" if parser.left_out_furniture else "html",
+                           links=parser.links, title=parser.title.strip())
         pages = [text]
     segments, offset = [], 0
     for page, text in enumerate(pages, 1):
@@ -129,7 +165,7 @@ def extract(raw, name, mime):
             offset += len(fragment)
         offset += 2
     text = "\n\n".join(pages)
-    details["links"] = list(dict.fromkeys(details["links"] + re.findall(r'https?://[^\s<>"\])]+', text)))
+    details["links"] = list(dict.fromkeys(details["links"] + [u.rstrip(".,;:!?") for u in re.findall(r'https?://[^\s<>"\])]+', text)]))
     return text, segments, details
 
 
@@ -158,6 +194,8 @@ class Intake:
             blob = self.store.blobs / digest
             if not blob.exists():
                 blob.write_bytes(raw)
+            if mime and not re.fullmatch(r"[\w.+-]+/[\w.+-]+", mime):
+                mime = None  # not a media type; fall back to the file name
             mime = mime or mimetypes.guess_type(name)[0] or "application/octet-stream"
             text, segments, extraction = extract(raw, name, mime)
             artifact = self.store.create("artifact", investigation_id,
@@ -171,11 +209,12 @@ class Intake:
     def derive(self, artifact):
         iid, text = artifact["investigation_id"], artifact["text"]
         old_entities = {e["name"].casefold(): e for e in self.store.list("entity", iid)}
-        names = {}
+        names, counts = {}, {}
         pattern = r"\b(?:[A-Z][\w’-]+(?:[ \t]+(?:of|the|and|de))?[ \t]+){1,4}[A-Z][\w’-]+\b|\b[A-Z][A-Z0-9-]{2,}\b"
         for match in re.finditer(pattern, text):
             name = re.sub(r"\s+", " ", match.group()).strip()
             names.setdefault(name.casefold(), (name, match.start(), match.end()))
+            counts[name.casefold()] = counts.get(name.casefold(), 0) + 1
         for key, (name, start, end) in names.items():
             entity = old_entities.get(key)
             if not entity:
@@ -184,11 +223,11 @@ class Intake:
                     description="Name candidate found by text extraction; identity is not resolved.")
                 old_entities[key] = entity
             self.store.create("relationship", iid, source=artifact["id"], target=entity["id"],
-                relation="mentions", status="source-documented", artifact_id=artifact["id"],
+                relation="mentions", status="source-documented", artifact_id=artifact["id"], occurrences=counts[key],
                 anchor=self.anchor(artifact, start, end), derivation="literal name occurrence")
         for segment in artifact["segments"]:
             # Sentences are source assertions, never independently verified conclusions.
-            for match in re.finditer(r"[^.!?\n]+(?:[.!?](?=\s|$)|$)", segment["text"]):
+            for match in re.finditer(r"(?:[^.!?\n]|[.!?](?!\s|$))+(?:[.!?](?=\s|$)|$)", segment["text"]):
                 statement = match.group().strip()
                 if len(statement) < 45 or len(statement) > 1600:
                     continue
@@ -238,6 +277,8 @@ class Intake:
         derived = self.ingest(original["investigation_id"], text.encode(), original["filename"] + ".extracted.txt",
             "text/plain", acquisition={"method": "re-extraction", "original_id": artifact_id,
                                        "parser": details, "original_segments": segments})
+        if derived.get("duplicate"):
+            raise ValueError("Extracting again gave the same text as before, so nothing new was added.")
         self.store.create("relationship", original["investigation_id"], source=derived["id"], target=artifact_id,
             relation="extracted_from", status="source-documented", artifact_id=derived["id"],
             derivation="Parser-generated text derivative. Original and earlier findings are preserved.")

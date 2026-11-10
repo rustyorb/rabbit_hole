@@ -111,6 +111,8 @@ Discovery follows all response pages, requests Venice's full catalog, and combin
 
 Enter an API key in the local Settings form, or use the advanced field to name an existing server environment variable. On Windows, entered keys are protected using Windows DPAPI for the current account; only encrypted values are written to `data/credentials.dpapi.json`. They are never returned by the settings API or included in research archives. On other operating systems, use environment credentials. Changing the active connection does not discard the other profiles. The server process must inherit environment credentials when it starts.
 
+A saved key belongs to the server address it was saved for. The app sends it nowhere else: if you change a connection's address, Settings says which address the key belongs to and asks for it again. An environment variable named as a key source must have a name ending in `KEY` or `TOKEN`.
+
 If a new OpenAI credential is needed, ask Codex to open the secure OpenAI Platform setup flow. No credentials were created or selected during this build.
 
 For semantic search, choose an embedding model and optionally a separate embedding connection. This permits, for example, Anthropic analysis with local Ollama embeddings. Text is embedded in chunks; the document score is the highest chunk cosine similarity. Similarity is labeled as such and never creates a verified relationship. This is a small-corpus retrieval implementation, not a vector database tuned for millions of documents.
@@ -121,9 +123,9 @@ Cloud analysis transmits the bounded evidence context to the chosen provider. Mo
 
 Source URL retrieval works without an AI provider. Query-based source discovery requires a SearXNG endpoint with JSON responses enabled, such as the `/search` endpoint of an instance you operate. No public search instance is silently chosen.
 
-Research budgets count requests: search, retrieval, and model synthesis. A job may finish its request budget with leads still in its queue, which it reports explicitly. Following links is a bounded breadth-first traversal, not an intelligent relevance planner. Model synthesis runs only when a model is configured and a request remains in the budget. A Tribunal normally needs six model requests. Five reviews receive the same source context without seeing the other reviews; only the adjudicator receives their outputs.
+Research budgets count requests: search, retrieval, and model synthesis. A job may finish its request budget with leads still in its queue, which it reports explicitly. Following links is a bounded breadth-first traversal, not an intelligent relevance planner. When a model is connected, the last request of the budget is kept for its synthesis, so a run with more leads than budget still ends with an analysis. A Tribunal normally needs six model requests. A review or adjudication that fails does not use up its place in the budget, and an unfinished Tribunal can be resumed to run only what is missing. Five reviews receive the same source context without seeing the other reviews; only the adjudicator receives their outputs.
 
-Pause prevents further steps after in-flight work is saved. Restarted incomplete jobs become paused. They are not silently rerun. Watches catch up once when the app resumes; the app does not replay every missed interval. Restored archives keep watches disabled so reopening an archive does not start external activity.
+Pause prevents further steps after in-flight work is saved. Restarted incomplete jobs become paused. They are not silently rerun. Watches catch up once when the app resumes; the app does not replay every missed interval. A check that a restart interrupted is cancelled, and its watch checks again on schedule. Restored archives keep watches disabled so reopening an archive does not start external activity.
 
 ## Evidence and provenance
 
@@ -146,7 +148,8 @@ flowchart LR
 
 - A source-documented claim means the text occurs in a source. It is **not** a declaration that the assertion is true.
 - Entity extraction uses literal name patterns. Names remain unresolved candidates; spelling matches are not identity verification.
-- Graph `mentions` edges come from actual source spans. User-proposed relationships begin as hypothetical.
+- Graph `mentions` edges come from actual source spans. User-proposed relationships begin as hypothetical. A source can name hundreds of things; its neighbourhood in the graph shows the ones it mentions most, and says so.
+- A web page is read for its content. Site menus, the page banner and the page footer are left out of the extracted text and of the links research follows, and the extraction method on the source says when that happened. The original page is preserved whole, and a header or footer inside the article itself is kept.
 - Identical content at different source URLs shares a content hash but keeps separate attribution. Repeated acquisition of the same source is logged without multiplying its claim records.
 - Reclassification preserves the previous assessment. Source originals cannot be overwritten through the editing API; corrections and transcripts become linked records.
 - **Extract again** creates a linked text derivative from the preserved original. Previous findings remain in the history and evidence collection; improved extraction never rewrites original bytes.
@@ -197,6 +200,8 @@ Current limitations:
 - Extraction is deterministic candidate generation, not multilingual named-entity resolution or scientific claim verification. There is no automatic entity merge or contradiction adjudication.
 - The geographic view is a coordinate grid, not a basemap, historical geography service, or geospatial statistics engine.
 - The graph is intended for moderate investigations, with focused neighborhoods and progressive rendering. Thousand-node performance has not been benchmarked.
+- A retrieved source may weigh up to 512 MB and a single upload about 570 MB; larger ones are refused with a message. Links found while following a page are fetched wherever they point, including addresses on your own network.
+- Conflict candidates see verbatim sentences only. "Revenue was 4.2 million" against "revenues of 4.9 million" is not reported.
 - Research has request/depth/output-token budgets, not dollar budgets or hard wall-clock deadlines. Requests have network timeouts; a stalled provider can delay a pause until its current call ends.
 - Provider settings apply to the next run/resume; changing them does not alter a request already in progress. Context omissions and truncation are recorded with model inputs.
 - No collaboration, cloud sync, domain-specific adapters, autonomous topic planner, cross-investigation entity merging, or production-scale queue service is claimed.

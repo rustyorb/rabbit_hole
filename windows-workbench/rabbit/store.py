@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .credentials import Credentials
-from .providers import PROVIDERS
+from .providers import PROVIDERS, check_key_env
 
 
 def now():
@@ -46,6 +46,16 @@ class Store:
                 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 PRAGMA user_version=1;
             """)
+        for provider in PROVIDERS:
+            if self.credentials.has(provider) and self.credentials.address(provider) is None:
+                self.credentials.bind(provider, self._address(self.settings(), provider))
+
+    @staticmethod
+    def _address(settings, provider):
+        """The server address a provider's connection points at."""
+        if provider == settings.get("provider") and settings.get("base_url"):
+            return settings["base_url"]
+        return settings.get("profiles", {}).get(provider, {}).get("base_url") or PROVIDERS.get(provider, {}).get("base_url", "")
 
     @contextmanager
     def connect(self):
@@ -90,7 +100,7 @@ class Store:
         with self.connect() as db:
             db.execute("INSERT INTO records VALUES (?,?,?,?,?,?)", (
                 record["id"], kind, investigation_id, stamp, stamp, json.dumps(data)))
-            self._index(db, record)
+            self._index(db, record, fresh=True)
             self._history(db, record, "created")
         return record
 
@@ -98,13 +108,17 @@ class Store:
         db.execute("INSERT INTO history(record_id,investigation_id,action,at,snapshot) VALUES(?,?,?,?,?)",
                    (record["id"], record["investigation_id"] or record["id"], action, now(), json.dumps(record)))
 
-    def _index(self, db, record):
-        db.execute("DELETE FROM search_index WHERE record_id=?", (record["id"],))
-        if record["kind"] in {"artifact", "entity", "claim", "hypothesis", "note", "investigation"}:
-            body = "\n".join(str(record.get(k, "")) for k in
-                             ("text", "description", "statement", "question", "body", "aliases"))
-            db.execute("INSERT INTO search_index VALUES(?,?,?,?)", (
-                record["id"], record["investigation_id"], record.get("title", record.get("name", "")), body))
+    def _index(self, db, record, fresh=False):
+        if record["kind"] not in {"artifact", "entity", "claim", "hypothesis", "note", "investigation"}:
+            return
+        # record_id is not an indexed column of the search table, so this DELETE reads all of it.
+        # A new record has no row to remove; only a changed one pays for the scan.
+        if not fresh:
+            db.execute("DELETE FROM search_index WHERE record_id=?", (record["id"],))
+        body = "\n".join(str(record.get(k, "")) for k in
+                         ("text", "description", "statement", "question", "body", "aliases"))
+        db.execute("INSERT INTO search_index VALUES(?,?,?,?)", (
+            record["id"], record["investigation_id"], record.get("title", record.get("name", "")), body))
 
     def get(self, ident, required=True):
         with self.connect() as db:
@@ -115,6 +129,8 @@ class Store:
 
     def update(self, ident, **changes):
         with self.connect() as db:
+            if not db.in_transaction:
+                db.execute("BEGIN IMMEDIATE")
             record = self.decode(db.execute("SELECT * FROM records WHERE id=?", (ident,)).fetchone())
             if record is None:
                 raise ValueError("This record no longer exists.")
@@ -148,6 +164,11 @@ class Store:
                 entry["counts"][row["kind"]] = row["n"]
                 entry["last_activity"] = max(entry["last_activity"], row["latest"])
         return result
+
+    def pulse(self, investigation_id):
+        """The newest change number for an investigation; it moves whenever any of its records does."""
+        with self.connect() as db:
+            return db.execute("SELECT COALESCE(MAX(seq),0) FROM history WHERE investigation_id=?", (investigation_id,)).fetchone()[0]
 
     def history(self, investigation_id=None, limit=300):
         with self.connect() as db:
@@ -185,17 +206,23 @@ class Store:
         if provider and provider != values["provider"]:
             values.update(values["profiles"].get(provider, PROVIDERS[provider]))
             values["provider"] = provider
-        values["_api_key"] = self.credentials.get(values["provider"])
+        values["_api_key"] = self.credentials.get(values["provider"], self._address(values, values["provider"]))
         return values
 
     def save_settings(self, values):
         values = dict(values)
+        current = self.settings()
+        for name in [values.get("key_env", ""), *(p.get("key_env", "") for p in values.get("profiles", {}).values())]:
+            check_key_env(name)
+        merged = {**current, **{k: values[k] for k in ("provider", "base_url") if values.get(k)},
+                  "profiles": {**current["profiles"], **{name: {**current["profiles"].get(name, {}), **profile}
+                                                         for name, profile in values.get("profiles", {}).items()}}}
         for provider, secret_value in values.pop("api_keys", {}).items():
             if provider in PROVIDERS and secret_value:
-                self.credentials.save(provider, secret_value)
+                self.credentials.save(provider, secret_value, self._address(merged, provider))
         secret = values.pop("api_key", "")
         if secret:
-            self.credentials.save(values.get("provider", self.settings()["provider"]), secret)
+            self.credentials.save(merged["provider"], secret, self._address(merged, merged["provider"]))
         if "provider" in values:
             profiles = self.settings()["profiles"]
             for name, profile in values.get("profiles", {}).items():

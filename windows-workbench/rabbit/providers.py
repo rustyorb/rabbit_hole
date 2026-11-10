@@ -19,6 +19,13 @@ PROVIDERS = {
 }
 
 
+def check_key_env(name):
+    """A connection may read its key from an environment variable, but only one that is named like a key."""
+    if name and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?i:KEY|TOKEN)", name):
+        raise ValueError("Name an environment variable that holds an API key; its name ends in KEY or TOKEN.")
+    return name
+
+
 def request_json(url, payload=None, headers=None, timeout=120):
     request = urllib.request.Request(url, data=json.dumps(payload).encode() if payload is not None else None,
                                      headers={"Content-Type": "application/json", **(headers or {})})
