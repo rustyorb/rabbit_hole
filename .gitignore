@@ -7,3 +7,7 @@ data/
 *.sqlite-wal
 *.sqlite-shm
 .DS_Store
+
+# Working notes for coding agents. Kept on the machine, not in the repository.
+/CLAUDE.md
+/HANDOFF.md
