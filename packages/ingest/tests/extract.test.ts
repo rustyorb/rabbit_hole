@@ -18,6 +18,16 @@ describe("extractText", () => {
     }
   });
 
+  test("a period inside a number or a name does not end a claim", () => {
+    const text = "Acme Holdings reported revenue of $4.2 million for 2021. The mast stands at 34.0522, -118.2437 near example.org. Version v1.beta shipped late!";
+    expect(extractText(text).claims.map((claim) => claim.text)).toEqual([
+      "Acme Holdings reported revenue of $4.2 million for 2021.",
+      "The mast stands at 34.0522, -118.2437 near example.org.",
+      "Version v1.beta shipped late!",
+    ]);
+    for (const claim of extractText(text).claims) expect(text.slice(claim.start, claim.end)).toBe(claim.text);
+  });
+
   test("names, codes, and acronyms are linked to the claims that contain them", () => {
     const extraction = extractText(memo);
     const names = extraction.entities.map((entity) => `${entity.kind}:${entity.text}`);
