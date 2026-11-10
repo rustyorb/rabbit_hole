@@ -116,7 +116,10 @@ class Application:
             raw = base64.b64decode(body["data"], validate=True) if "data" in body else body.get("text", "").encode()
             if not raw:
                 raise ValueError("Add text, a URL, or a file first.")
-            return self.intake.ingest(iid, raw, body.get("name") or "Untitled evidence.txt", body.get("mime"))
+            name = body.get("name") or "Untitled evidence.txt"
+            if "data" not in body and Path(name).suffix.lower() in {".pdf", ".docx", ".odt", ".xlsx"}:
+                name += ".txt"  # a pasted passage titled like a document is still plain text
+            return self.intake.ingest(iid, raw, name, body.get("mime"))
         if path == "/api/transcript":
             if not body.get("text", "").strip():
                 raise ValueError("Add transcript text first.")

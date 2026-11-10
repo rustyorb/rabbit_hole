@@ -75,7 +75,10 @@ class Engine:
         if action == "resume" and op["status"] in {"paused", "failed", "blocked", "partial"}:
             if ident in self.active:
                 raise ValueError("The current request is finishing. Resume once its result has been saved.")
-            result = self.store.update(ident, status="queued", message="Resuming saved checkpoint")
+            checkpoint = op.get("checkpoint") or {}
+            if op["status"] == "blocked" and op.get("mode") == "research":
+                checkpoint["initialized"] = False  # sources, a search address or a model may have been added since
+            result = self.store.update(ident, status="queued", message="Resuming saved checkpoint", checkpoint=checkpoint)
             self.launch(ident)
             return result
         raise ValueError("This action is not available in the operation's current state.")
@@ -112,16 +115,17 @@ class Engine:
     def context(self, investigation_id):
         limit = int(self.store.settings().get("context_chars", 48000))
         artifacts = self.store.list("artifact", investigation_id)
-        material = []
-        remaining = limit
-        for artifact in artifacts:
-            if remaining <= 0:
-                break
-            excerpt = artifact["text"][:remaining]
-            material.append({"artifact_id": artifact["id"], "title": artifact["title"],
-                             "url": artifact.get("url"), "sha256": artifact["sha256"],
-                             "text": excerpt, "excerpt_truncated": len(excerpt) < len(artifact["text"])})
-            remaining -= len(excerpt)
+        # Every source gets an equal share of the limit. Shorter sources are served first, so what they
+        # do not need goes to the longer ones instead of one long source crowding out the rest.
+        share, remaining = {}, limit
+        shortest_first = sorted(range(len(artifacts)), key=lambda i: len(artifacts[i]["text"]))
+        for position, index in enumerate(shortest_first):
+            share[index] = min(len(artifacts[index]["text"]), remaining // (len(artifacts) - position))
+            remaining -= share[index]
+        material = [{"artifact_id": artifact["id"], "title": artifact["title"],
+                     "url": artifact.get("url"), "sha256": artifact["sha256"], "text": artifact["text"][:share[index]],
+                     "excerpt_truncated": share[index] < len(artifact["text"])}
+                    for index, artifact in enumerate(artifacts) if share[index] or not artifact["text"]]
         return {"artifacts": material, "total_artifacts": len(artifacts),
                 "context_limit_chars": limit, "omitted_artifacts": len(artifacts)-len(material)}
 
