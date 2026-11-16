@@ -9,6 +9,7 @@ Needs Playwright for Python (it uses the installed Chrome), Pillow, ffmpeg on PA
 network access. Run from the repository root:
 
     python -X utf8 docs/readme/capture.py
+    python -X utf8 docs/readme/capture.py rabbit    # only rabbit.gif, the guide's recording; no network needed
 """
 import base64
 import json
@@ -45,11 +46,12 @@ def post(path, body):
     return json.load(urllib.request.urlopen(request))
 
 
-def start_server():
+def start_server(example=False):
     shutil.rmtree(RUN, ignore_errors=True)
     (RUN / "video").mkdir(parents=True)
+    (RUN / "rabbit").mkdir()
     server = subprocess.Popen([sys.executable, "-X", "utf8", str(APP / "app.py"), "--port", str(PORT),
-                               "--data-dir", str(RUN / "data"), "--no-example"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                               "--data-dir", str(RUN / "data")] + ([] if example else ["--no-example"]), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(50):
         try:
             urllib.request.urlopen(BASE + "/api/health")
@@ -124,6 +126,48 @@ def record_run(browser):
     return investigation, frames
 
 
+def rabbit(browser):
+    """The guide on a first visit: he hops out of the logo, shows two places, signs off and goes home.
+
+    The window is tall enough that the page never has to scroll, so the logo he leaves and returns to stays in view.
+    """
+    context = browser.new_context(viewport={"width": 960, "height": 760})
+    page = context.new_page()
+    pause = page.wait_for_timeout
+    frames, cdp = [], context.new_cdp_session(page)
+
+    def keep(frame):
+        path = RUN / "rabbit" / f"{len(frames):05d}.jpg"
+        path.write_bytes(base64.b64decode(frame["data"]))
+        frames.append((frame["metadata"]["timestamp"], path))
+        cdp.send("Page.screencastFrameAck", {"sessionId": frame["sessionId"]})
+
+    def said(then):
+        page.wait_for_selector("#guide .guide-card.open")
+        pause(then)
+
+    cdp.on("Page.screencastFrame", keep)
+    page.goto(BASE)
+    page.wait_for_selector("#starting-point")
+    cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 92, "maxWidth": 960, "maxHeight": 760})
+    said(1700)                                  # he has hopped out and offered the walkthrough
+    page.click("#guide [data-guide=tour]")
+    said(2300)
+    page.click("#guide [data-guide=next]")
+    said(2300)
+    page.click("#guide [data-guide=skip]")
+    said(2300)
+    page.click("#guide [data-guide=home]")
+    page.wait_for_selector("#guide .guide-unit", state="hidden")
+    pause(1000)
+    if page.evaluate("scrollY"):
+        raise RuntimeError("The page scrolled during the rabbit's recording; make the window taller.")
+    cdp.send("Page.stopScreencast")
+    frames.append((time.time(), frames[-1][1]))
+    context.close()
+    return frames
+
+
 def save(image_bytes_path, name, quality=86):
     Image.open(image_bytes_path).convert("RGB").save(HERE / name, "WEBP", quality=quality, method=6)
     Path(image_bytes_path).unlink()
@@ -191,24 +235,33 @@ def hero(browser):
     page.close()
 
 
-def timelapse(frames, speed=3, longest=1.0):
+def timelapse(frames, speed=3, longest=1.0, name="timelapse.gif", fps=10):
     """Three times real speed, ten frames a second, one shared palette. A still screen is held for a second at most."""
-    listing = RUN / "video" / "frames.txt"
+    listing = frames[0][1].parent / "frames.txt"
     lines = []
     for (stamp, path), (following, _) in zip(frames, frames[1:]):
         lines += [f"file '{path.as_posix()}'", f"duration {min(longest, max(.02, (following - stamp) / speed)):.3f}"]
     lines.append(f"file '{frames[-1][1].as_posix()}'")
     listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    filters = "fps=10,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle"
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(listing), "-filter_complex", filters, str(HERE / "timelapse.gif")], check=True)
-    print("wrote timelapse.gif", round((HERE / "timelapse.gif").stat().st_size / 1e6, 2), "MB from", len(frames), "frames")
+    filters = f"fps={fps},scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(listing), "-filter_complex", filters, str(HERE / name)], check=True)
+    print("wrote", name, round((HERE / name).stat().st_size / 1e6, 2), "MB from", len(frames), "frames")
+
+
+def rabbit_film(frames):
+    """The guide at real speed, 25 frames a second so the hop reads; he is given two seconds to be read."""
+    timelapse(frames, speed=1, longest=2.2, name="rabbit.gif", fps=25)
 
 
 def main():
-    server = start_server()
+    alone = sys.argv[1:] == ["rabbit"]      # only the guide's recording, on the app's own example
+    server = start_server(example=alone)
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(channel="chrome", headless=True)
+            if alone:
+                rabbit_film(rabbit(browser))
+                return
             investigation, frames = record_run(browser)
             demo = post("/api/investigations", {"title": "Observatory log against the newsletter reprint",
                                                 "description": "Two short passages pasted in to show how disagreeing sources are reported."})["id"]
@@ -216,8 +269,10 @@ def main():
                 post("/api/ingest", {"investigation_id": demo, "name": name, "mime": "text/plain", "text": text})
             stills(browser, investigation, demo)
             hero(browser)
+            hops = rabbit(browser)
             browser.close()
         timelapse(frames)
+        rabbit_film(hops)
         state = json.load(urllib.request.urlopen(f"{BASE}/api/investigations/{investigation}"))
         counts = {}
         for record in state["records"]:

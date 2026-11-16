@@ -70,6 +70,10 @@ Every screen has its own address, so Back, Forward, reload, and a pasted link re
 
 ### The rabbit guide
 
+<p align="center">
+  <img src="../docs/readme/rabbit.gif" alt="A recording of the home screen: the bunny hops out of the logo, offers a walkthrough, hops to the question box and to the Add files button, says where to find him, and hops back into the logo." width="100%">
+</p>
+
 The bunny in the wordmark is also the guide. On a first visit it hops out and offers a walkthrough; after that, click it on any screen. It jumps down into a small dialogue, stands beside the control it is talking about with that control outlined, and hops back into the logo when you click it again, press Escape, or finish. While it is out, the wordmark keeps the gap it left.
 
 - **Show me around** is a fixed tour of the screen you are on and needs no model.
