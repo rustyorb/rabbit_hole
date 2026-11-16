@@ -3,7 +3,11 @@
 import {api,esc} from './ui.js';
 
 const BUNNY_W=60,BUNNY_H=103,INSET=18,EDGE=12;
-const EASE_OUT='cubic-bezier(0.23, 1, 0.32, 1)',RISE='cubic-bezier(0.5, 1, 0.89, 1)',FALL='cubic-bezier(0.11, 0, 0.5, 0)';
+// His poses are a sprite sheet drawn in AniCraft (motion/build_rabbit_guide.py makes it and prints
+// this table): cells 100 x 124, 12 to a row, 24 a second. Each clip starts and ends on the logo shape.
+const CELL_W=100,CELL_H=124,COLUMNS=12,FPS=24;
+const HOP_RIGHT=0,HOP_LEFT=25,CROUCH=4,TOUCHDOWN=14,HOP_END=24,TWITCH=50,TWITCH_END=69,THINK=70,THINK_FRAMES=32;
+const RISE='cubic-bezier(0.5, 1, 0.89, 1)',FALL='cubic-bezier(0.11, 0, 0.5, 0)';
 const still=()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
 const remember=(key,value)=>{try{if(value===undefined)return localStorage.getItem(key);localStorage.setItem(key,value);}catch{return null;}};
 
@@ -42,11 +46,11 @@ const model=state=>state.settings?.provider!=='none'&&state.settings?.model||'';
 
 export function initGuide(getState){
   const root=document.createElement('div');root.id='guide';
-  root.innerHTML=`<div class="guide-ring" hidden></div><div class="guide-unit" hidden><button type="button" class="guide-rabbit" data-guide="home" aria-label="Send the rabbit back to the logo"><img src="/assets/rabbit-hole-wordmark-bunny.svg" alt="" width="${BUNNY_W}" height="${BUNNY_H}"></button><section class="guide-card" role="dialog" aria-label="The rabbit guide"></section></div>`;
+  root.innerHTML=`<div class="guide-ring" hidden></div><div class="guide-unit" hidden><button type="button" class="guide-rabbit" data-guide="home" aria-label="Send the rabbit back to the logo"><span class="guide-bunny"><img src="/assets/rabbit-guide.png" alt=""></span></button><section class="guide-card" role="dialog" aria-label="The rabbit guide"></section></div>`;
   // Straight after the skip link, so his card is early in the Tab order while he is out.
   document.querySelector('.skip-link').after(root);
-  const ring=root.querySelector('.guide-ring'),unit=root.querySelector('.guide-unit'),bunny=unit.querySelector('img'),card=unit.querySelector('.guide-card');
-  let mode='logo',target=null,stance=null,pos=null,flight=null,arc=null,idle=null,serial=0,steps=[],step=0,log=[],waiting=false,byeTimer=0,route=location.hash;
+  const ring=root.querySelector('.guide-ring'),unit=root.querySelector('.guide-unit'),bunny=unit.querySelector('.guide-bunny'),sheet=bunny.firstChild,card=unit.querySelector('.guide-card');
+  let mode='logo',target=null,stance=null,pos=null,flight=null,arc=null,reel=0,flick=0,pondering=false,serial=0,steps=[],step=0,log=[],waiting=false,byeTimer=0,route=location.hash;
 
   const screen=()=>getState().page==='home'?'home':'investigation';
   const here=()=>spots[screen()](getState());
@@ -90,9 +94,30 @@ export function initGuide(getState){
     const r=el.getBoundingClientRect();
     ring.hidden=false;ring.style.transform=`translate(${r.left-6}px,${r.top-6}px)`;ring.style.width=`${r.width+12}px`;ring.style.height=`${r.height+12}px`;
   }
+  // Shows one cell of the sheet.
+  const show=frame=>{sheet.style.transform=`translate(${-(frame%COLUMNS)*CELL_W}px,${-Math.floor(frame/COLUMNS)*CELL_H}px)`;};
+  // Plays a clip: `frameAt` turns the time since it began into a frame, and the clip is over at `last`.
+  function roll(frameAt,last,then){
+    cancelAnimationFrame(reel);clearTimeout(flick);
+    const began=performance.now();
+    const turn=now=>{
+      const frame=Math.round(frameAt(now-began));
+      if(frame>=last){settle();then?.();return;}
+      show(frame);reel=requestAnimationFrame(turn);
+    };
+    reel=requestAnimationFrame(turn);
+  }
+  // Back on the logo shape. While he stands there an ear flicks now and then; if he was thinking, he goes on.
+  function settle(){
+    cancelAnimationFrame(reel);clearTimeout(flick);reel=0;show(0);
+    if(pondering)think();
+    else if(out()&&!still())flick=setTimeout(()=>{if(out()&&!flight&&!reel)roll(ms=>TWITCH+ms*FPS/1000,TWITCH_END);},3500+Math.random()*4500);
+  }
   // One hop: the unit travels in a straight line while the bunny rises and falls inside it, which
-  // together make the arc. The squash at take-off and landing uses the logo hop's own numbers.
-  function hop(to,done){
+  // together make the arc. His body and ears come from the sheet: the crouch and the time in the air
+  // are stretched over the jump, then the landing plays at its own speed, so his ears are still
+  // settling when the card opens. `done` runs when he touches down, or with `whole` once he is still.
+  function hop(to,done,whole){
     const box=unit.getBoundingClientRect(),from={x:box.left,y:box.top,s:box.width/unit.offsetWidth||1};
     flight?.cancel();arc?.cancel();
     put(to);
@@ -101,12 +126,14 @@ export function initGuide(getState){
     const duration=Math.round(Math.min(900,Math.max(440,380+distance*.45))),height=Math.min(140,Math.max(26,distance*.3));
     flight=unit.animate([{transform:tf(from),offset:0},{transform:tf(from),offset:.14},{transform:tf(to),offset:.86},{transform:tf(to),offset:1}],{duration,easing:'linear'});
     arc=bunny.animate([
-      {transform:'translateY(0) scale(1,1)',offset:0,easing:'ease-in-out'},
-      {transform:'translateY(1.2px) scale(1.045,.95)',offset:.14,easing:RISE},
-      {transform:`translateY(${-height}px) scale(.98,1.035)`,offset:.5,easing:FALL},
-      {transform:'translateY(0) scale(1.045,.96)',offset:.86,easing:EASE_OUT},
-      {transform:'translateY(0) scale(1,1)',offset:1}],{duration});
-    flight.onfinish=()=>{flight=null;done?.();};
+      {transform:'translateY(0)',offset:0},
+      {transform:'translateY(0)',offset:.14,easing:RISE},
+      {transform:`translateY(${-height}px)`,offset:.5,easing:FALL},
+      {transform:'translateY(0)',offset:.86},
+      {transform:'translateY(0)',offset:1}],{duration});
+    const first=to.x<from.x?HOP_LEFT:HOP_RIGHT,up=duration*.14,down=duration*.86;
+    roll(ms=>first+(ms<up?CROUCH*ms/up:ms<down?CROUCH+(TOUCHDOWN-CROUCH)*(ms-up)/(down-up):TOUCHDOWN+(ms-down)*FPS/1000),first+HOP_END,whole&&done);
+    flight.onfinish=()=>{flight=null;if(!whole)done?.();};
   }
   // Keeps the rabbit beside its target when the page scrolls, resizes or is redrawn.
   function sync(){
@@ -154,13 +181,14 @@ export function initGuide(getState){
     // Someone on the keyboard gets focus back on "Ask the rabbit" in the top bar.
     const held=root.contains(document.activeElement);
     mode='logo';target=null;card.classList.remove('open');ring.hidden=true;
-    const settle=()=>{
+    const arrive=()=>{
       unit.hidden=true;document.body.classList.remove('guide-out');
       if(held&&keys)document.querySelector('.site-header [data-guide=call]')?.focus({preventScroll:true});
       else if(root.contains(document.activeElement))document.activeElement.blur();
     };
+    // He lands in the logo and comes to rest there before the wordmark's own bunny takes his place.
     const end=logoPlace();
-    if(end)hop(end,settle);else settle();
+    if(end)hop(end,arrive,true);else arrive();
   }
 
   const focusIn=selector=>()=>card.querySelector(selector)?.focus({preventScroll:true});
@@ -198,11 +226,12 @@ export function initGuide(getState){
     if(!log.length)log.push({who:'rabbit',said:model(getState())?'You called? Ask me where something is or what to do next, and I will hop over to it.':'You called? I can show you around. To answer questions I need a model connected in Settings.'});
     showChat(null);
   }
+  // Waiting on the model: his ears scissor back and forth while he rocks on his feet.
   function think(){
     if(still())return;
-    idle=bunny.animate([{transform:'translateY(0) scale(1,1)',offset:0},{transform:'translateY(1px) scale(1.04,.96)',offset:.2,easing:RISE},{transform:'translateY(-7px) scale(.98,1.03)',offset:.5,easing:FALL},{transform:'translateY(0) scale(1.04,.96)',offset:.8,easing:EASE_OUT},{transform:'translateY(0) scale(1,1)',offset:1}],{duration:900,iterations:Infinity});
+    pondering=true;roll(ms=>THINK+Math.floor(ms*FPS/1000)%THINK_FRAMES,Infinity);
   }
-  function stopThinking(){idle?.cancel();idle=null;}
+  function stopThinking(){if(!pondering)return;pondering=false;settle();}
   async function ask(question){
     question=question.trim();if(!question||waiting)return;
     log.push({who:'you',said:question});

@@ -34,7 +34,10 @@ body.guide-out .wordmark-art .wordmark-bunny { visibility: hidden; }
   width: 60px; height: 103px; margin-left: 18px;
   cursor: pointer; pointer-events: auto;
 }
-#guide .guide-rabbit img { display: block; width: 60px; height: 103px; transform-origin: 50% 100%; }
+/* One cell of his sprite sheet (motion/build_rabbit_guide.py): 100 x 124, the logo shape sitting 12 in
+   and 16 down, which leaves his ears room to swing. guide.js slides the sheet to the cell to show. */
+#guide .guide-bunny { position: absolute; left: -12px; top: -16px; width: 100px; height: 124px; overflow: hidden; pointer-events: none; }
+#guide .guide-bunny img { display: block; width: 1200px; max-width: none; height: auto; }
 #guide .guide-rabbit:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
 
 #guide .guide-card {

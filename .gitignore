@@ -11,3 +11,6 @@ data/
 # Working notes for coding agents. Kept on the machine, not in the repository.
 /CLAUDE.md
 /HANDOFF.md
+
+# The rabbit guide's preview film: made by windows-workbench/motion/build_rabbit_guide.py, for looking at.
+windows-workbench/motion/rabbit-guide-preview.gif

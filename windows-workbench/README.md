@@ -75,6 +75,7 @@ The bunny in the wordmark is also the guide. On a first visit it hops out and of
 - **Show me around** is a fixed tour of the screen you are on and needs no model.
 - **Questions** ("where do my PDFs go?", "what should I do next?") go to the connected model in one call per question. The page sends the model the controls it can see and the model may name one of them; a place that is not on that list is discarded, so the rabbit never points at something that is not there. With no model connected it says so and points at Settings.
 - It helps with the app, not the subject: it sends the investigation's title and record counts, never source text, and it states no findings.
+- It moves as a rabbit, not as a logo: it crouches before a jump, its ears stream back in the air and flop forward on landing, an ear flicks while it waits, and the ears scissor while the model is answering. The poses are drawn in [AniCraft](https://github.com/storytold/anicraft) (`motion/rabbit-guide.anicraft`) from the wordmark bunny cut into body and two ears, and exported as a sprite sheet; standing still, it is the logo shape.
 - With reduced motion set, it moves without the hop. **Ask the rabbit** in the top bar calls it too, for anyone who has not found the logo.
 
 ## Visual identity and branding kit
