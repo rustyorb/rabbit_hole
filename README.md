@@ -88,6 +88,21 @@ Type a question, paste a link, or choose **Add files instead**. That is the whol
 
 <p align="center"><img src="docs/readme/divider.svg" alt="" width="100%"></p>
 
+## The rabbit shows you around
+
+The bunny in the wordmark is the guide. On a first visit he hops out of the logo and offers a walkthrough; after that, click him on any screen and ask where something is. He stands beside the control he is talking about, and hops home when you are done.
+
+<p align="center">
+  <img src="docs/readme/rabbit.gif" alt="A recording of the home screen: the bunny in the wordmark hops out of the logo, offers a walkthrough, hops to the question box and to the Add files button with a few words at each, says where to find him, and hops back into the logo." width="100%">
+</p>
+
+<p align="center"><sub>
+  Recorded from the running app by <a href="docs/readme/capture.py"><code>docs/readme/capture.py</code></a> on 15 November 2026, at real speed. No AI model was connected: the walkthrough needs none.<br>
+  With a model connected he answers questions too, and may only point at a control that is really on the screen. His poses are drawn in <a href="https://github.com/storytold/anicraft">AniCraft</a> from the wordmark bunny itself; standing still, he is the logo. More in the <a href="windows-workbench/README.md#the-rabbit-guide">Windows workbench README</a>.
+</sub></p>
+
+<p align="center"><img src="docs/readme/divider.svg" alt="" width="100%"></p>
+
 ## A look around
 
 Every picture here is the real app, captured by the same script. Nothing is mocked up.
