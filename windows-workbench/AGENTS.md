@@ -20,4 +20,6 @@
 - The wordmark bunny is the in-app guide (`web/guide.js`, `web/guide.css`, `rabbit/guide.py`). It lives on `<body>`, outside `#app`, because `#app` is redrawn whole.
 - Every place it can stand is a row in the `spots` table in `web/guide.js`: a selector, a label for the model, and optional walkthrough words. When a control is added, renamed or moved, update its row.
 - A model may only name a place the page listed; `rabbit/guide.py` drops anything else. Keep that check.
+- His motion is drawn in AniCraft, not in CSS. `motion/rabbit-guide.anicraft` is the animation (body and two ears as symbols, each clip named on the timeline); `python -X utf8 motion/build_rabbit_guide.py` rebuilds it from the poses in that script and exports `web/assets/rabbit-guide.png`, the sprite sheet `web/guide.js` plays. After editing the file in AniCraft itself, run the script with `--export`. The clip table at the top of `guide.js` must match the one the script prints.
+- The parts are cut from the approved bunny path and every clip starts and ends on that shape. Keep it so: the rest pose is the logo.
 - The first-visit offer is remembered in `localStorage` as `rh-guide-met`; `docs/readme/capture.py` sets it so README images show the screens without the guide.
